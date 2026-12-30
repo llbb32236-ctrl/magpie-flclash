@@ -43,6 +43,18 @@ test('loadState returns defaults for a missing or broken state file', (t) => {
   assert.equal(loadState(dir).profiles.length, 0)
 })
 
+test('appearance defaults apply to v1.0 state and reject arbitrary theme values', (context) => {
+  const dir = tempDir(context)
+  const oldState = { secret: 'keep', profiles: [{ id: 'a1', name: 'A1' }], activeProfileId: 'a1', selection: { PROXY: 'Tokyo' } }
+  writeJson(path.join(dir, 'state.json'), oldState)
+  const migrated = loadState(dir)
+  assert.deepEqual(migrated.appearance, { theme: 'system', accent: 'coral' })
+  assert.equal(migrated.activeProfileId, 'a1')
+  assert.deepEqual(migrated.selection, oldState.selection)
+  writeJson(path.join(dir, 'state.json'), { ...oldState, appearance: { theme: 'unlisted', accent: 'url(fake)' } })
+  assert.deepEqual(loadState(dir).appearance, migrated.appearance)
+})
+
 test('loadState sanitizes a hand-edited state file', (t) => {
   const dir = tempDir(t)
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({

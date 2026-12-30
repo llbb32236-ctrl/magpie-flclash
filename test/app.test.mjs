@@ -166,3 +166,56 @@ test('a background start failure is kept in lastError for the page banner', asyn
   await new Promise((resolve) => setTimeout(resolve, 5))
   assert.match(host.lastError, /下载 mihomo 核心失败/)
 })
+
+test('saving appearance is persistent in an opaque iframe and never starts or changes the proxy', async (context) => {
+  const { host, configDir } = await setup(context)
+  host.state.settings.autoStart = true
+  host.state.activeProfileId = 'pending'
+  let started = false
+  host.ensureRunning = async () => { started = true }
+  const original = readJson(host.settingsPath)
+  const reply = await host.handleRpc({ action: 'appearance.update', args: { theme: 'dark', accent: 'blue', mode: 'direct' } })
+  assert.equal(reply.ok, true)
+  assert.deepEqual((await new ProxyCenterHost({ configDir }).status()).appearance, { theme: 'dark', accent: 'blue' })
+  assert.equal(host.settings().mode, 'rule')
+  assert.equal(started, false)
+  assert.deepEqual(readJson(host.settingsPath), original)
+  const invalid = await host.handleRpc({ action: 'appearance.update', args: { theme: 'other', accent: 'url(fake)' } })
+  assert.equal(invalid.ok, false)
+  assert.deepEqual((await host.status()).appearance, { theme: 'dark', accent: 'blue' })
+})
+
+test('the subscription list only shows the origin and keeps the original URL for updates', async (context) => {
+  const { host } = await setup(context)
+  const secretURL = 'https://example.org/secret-path?token=secret-value'
+  host.state.profiles.push({ id: 'sub', type: 'url', name: 'sample', url: secretURL })
+  const snap = await host.snapshot()
+  assert.equal(snap.profiles.profiles[0].url, 'https://example.org')
+  assert.equal(host.state.profiles[0].url, secretURL)
+  assert.doesNotMatch(JSON.stringify(snap), /secret-path|secret-value/)
+  assert.equal(snap.traffic, null)
+})
+
+test('profile details separate notices while stopped and leave the original YAML intact', async (context) => {
+  const { host } = await setup(context)
+  const yaml = SAMPLE_YAML + '  - {name: "剩余流量：8 GB", type: socks5, server: 127.0.0.1, port: 9}\n'
+  const { profile } = await host.addProfile({ content: yaml })
+  assert.equal(profile.proxyCount, 1)
+  assert.deepEqual(profile.notices, ['剩余流量：8 GB'])
+  assert.equal((await host.readProfile({ id: profile.id })).content, yaml.trim())
+  await host.updateProfile({ id: profile.id, content: SAMPLE_YAML })
+  assert.deepEqual((await host.snapshot()).profiles.profiles[0].notices, [])
+})
+
+test('batch testing checks each real node exactly once and skips group targets and built-ins', async (context) => {
+  const { host } = await setup(context)
+  host.core.running = host.core.ready = true
+  host.proxies = async () => ({ groups: [
+    { nodes: [{ name: 'DIRECT' }, { name: '自动', type: 'URLTest' }, { name: '机场 01' }] },
+    { nodes: [{ name: '机场 01' }, { name: '机场 02' }, { name: '套餐到期：2027-12-31' }] },
+  ] })
+  const calls = []
+  host.testNode = async name => { calls.push(name); return { delay: 50 } }
+  await host.testAllNodes()
+  assert.deepEqual(calls.sort(), ['机场 01', '机场 02'])
+})
