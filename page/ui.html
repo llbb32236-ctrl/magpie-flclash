@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>代理中心</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img src="icon.svg" alt="" width="32" height="32">
+    <div class="brand-text">
+      <h1>代理中心</h1>
+      <p>mihomo 核心 · 订阅 · 节点 · Magpie 接管</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span id="pill" class="pill"><i></i><span id="pill-text">连接中…</span></span>
+    <button id="btn-refresh" class="btn ghost" type="button">刷新</button>
+  </div>
+</header>
+<nav class="tabs" id="tabs">
+  <button type="button" data-tab="overview" class="tab active">概览</button>
+  <button type="button" data-tab="profiles" class="tab">配置</button>
+  <button type="button" data-tab="nodes" class="tab">节点</button>
+  <button type="button" data-tab="routes" class="tab">分流</button>
+  <button type="button" data-tab="logs" class="tab">日志</button>
+</nav>
+<main>
+  <div id="banner" class="banner hidden" role="alert">
+    <span id="banner-text"></span>
+    <button id="banner-close" class="btn ghost small" type="button">知道了</button>
+  </div>
+
+  <section id="tab-overview" class="panel">
+    <div class="grid">
+      <article class="card span2">
+        <div class="card-head"><h2>核心状态</h2><span id="ov-version" class="chip">—</span></div>
+        <dl class="facts" id="ov-facts"></dl>
+        <div class="row">
+          <button id="btn-start" class="btn primary" type="button">启动</button>
+          <button id="btn-restart" class="btn" type="button">重启</button>
+          <button id="btn-stop" class="btn danger" type="button">停止</button>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><h2>代理模式</h2></div>
+        <div class="seg" id="mode-seg">
+          <button type="button" data-mode="rule">规则</button>
+          <button type="button" data-mode="global">全局</button>
+          <button type="button" data-mode="direct">直连</button>
+        </div>
+        <p class="hint" id="mode-hint"></p>
+      </article>
+      <article class="card">
+        <div class="card-head"><h2>Magpie 接管</h2></div>
+        <label class="switch"><input type="checkbox" id="chk-takeover"><span>接管 Magpie 全局代理</span></label>
+        <label class="switch"><input type="checkbox" id="chk-autostart"><span>启动插件时自动连接</span></label>
+        <p class="hint">当前 Magpie 代理：<code id="ov-magpie-proxy">—</code></p>
+      </article>
+    </div>
+  </section>
+
+  <section id="tab-profiles" class="panel hidden">
+    <div class="grid">
+      <article class="card">
+        <div class="card-head"><h2>添加订阅链接</h2></div>
+        <div id="form-url" class="form" role="group" aria-label="添加订阅链接">
+          <input id="inp-url-name" type="text" placeholder="名称（可选，默认用域名）" autocomplete="off" maxlength="60">
+          <input id="inp-url" type="url" placeholder="https://example.com/subscribe?token=…" required spellcheck="false" autocomplete="off">
+          <button class="btn primary" type="button">下载并添加</button>
+        </div>
+        <p class="hint">按 Clash / mihomo 订阅格式下载，支持 YAML 或 Base64 内容。新添加的配置会自动设为当前配置。</p>
+      </article>
+      <article class="card">
+        <div class="card-head"><h2>粘贴 YAML 配置</h2></div>
+        <div id="form-yaml" class="form" role="group" aria-label="粘贴 YAML 配置">
+          <input id="inp-yaml-name" type="text" placeholder="名称（可选）" autocomplete="off" maxlength="60">
+          <textarea id="inp-yaml" rows="4" placeholder="proxies: …" spellcheck="false"></textarea>
+          <button class="btn" type="button">保存为本地配置</button>
+        </div>
+        <p class="hint">适合没有订阅链接、只有 Clash / mihomo 配置文件内容的情况。</p>
+      </article>
+    </div>
+    <article class="card">
+      <div class="card-head"><h2>已添加的配置</h2><span id="profile-count" class="chip"></span></div>
+      <div id="profile-list" class="list"></div>
+    </article>
+  </section>
+
+  <section id="tab-nodes" class="panel hidden">
+    <div class="toolbar">
+      <button id="btn-test-all" class="btn" type="button">全部测速</button>
+      <span class="hint" id="nodes-hint"></span>
+    </div>
+    <div id="groups" class="stack"></div>
+  </section>
+
+  <section id="tab-routes" class="panel hidden">
+    <article class="card">
+      <div class="card-head"><h2>供应商分流</h2></div>
+      <p class="hint">让 Magpie 里某个供应商走 mihomo 的指定节点：插件为该供应商单独开一个只监听 <code>127.0.0.1</code> 的混合端口，在 mihomo 的 <code>listeners</code> 里固定走所选节点，并把 Magpie <code>providers.json</code> 中该供应商的 <code>proxy</code> 指向这个端口。清除分流时会还原供应商原来的 <code>proxy</code> 设置。</p>
+    </article>
+    <div id="providers" class="stack"></div>
+  </section>
+
+  <section id="tab-logs" class="panel hidden">
+    <div class="toolbar">
+      <button id="btn-logs-refresh" class="btn" type="button">刷新日志</button>
+      <span class="hint" id="logs-hint"></span>
+    </div>
+    <pre id="log-pre" class="log">（暂无日志）</pre>
+  </section>
+</main>
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="boot.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
