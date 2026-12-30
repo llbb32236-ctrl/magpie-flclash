@@ -1,0 +1,26 @@
+{
+  "name": "magpie-proxy-center",
+  "version": "1.0.0",
+  "description": "Magpie 代理中心：插件内管理 mihomo 核心、订阅、节点与分流，并可接管 Magpie 全局代理。",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": ["index.mjs", "lib", "page", "data", "README.md", "THIRD-PARTY-NOTICES.md", "LICENSE"],
+  "keywords": ["magpie", "magpie-plugin", "magpie-page", "mihomo", "clash", "proxy"],
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "test": "node --test"
+  },
+  "magpie": {
+    "name": "代理中心",
+    "page": {
+      "title": "Proxy Center",
+      "titles": { "zh": "代理中心" },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "keepAlive": true,
+      "service": { "port": 3488, "option": "port" }
+    },
+    "options": { "port": 3488 },
+    "permissions": []
+  }
+}
