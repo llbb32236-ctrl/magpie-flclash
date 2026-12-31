@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import net from 'node:net'
 import http from 'node:http'
+import { Script } from 'node:vm'
 import {
   createService, normalizePort, tokenOk, hostAllowed, servicePath,
 } from '../lib/service.mjs'
@@ -113,8 +114,12 @@ test('HTTP service: serves UI + token-gated API on loopback only', async (t) => 
   const home = await request(port, { path: '/' })
   const token = documentToken(home)
   assert.equal(home.status, 200)
+  assert.match(home.text, /id="btn-test-group"[^>]*>.*本组测速/)
+  assert.match(home.text, /<progress id="test-meter"/)
+  assert.doesNotMatch(home.text, /全部测速|btn-test-all/)
   assert.match(home.headers['content-type'], /text\/html/)
-  assert.match(home.text, /app\.js/)
+  assert.match(home.text, /<script src="group-editor\.js"><\/script>\s*<script src="app\.js"><\/script>/,
+    'Magpie opaque frames need classic scripts in dependency order')
   for (const label of ['下载并添加', '保存为本地配置']) {
     assert.match(home.text, new RegExp(`<button\\b[^>]*type="button"[^>]*>${label}</button>`),
       `${label} must work without form submission in Magpie's allow-scripts sandbox`)
@@ -130,8 +135,14 @@ test('HTTP service: serves UI + token-gated API on loopback only', async (t) => 
   assert.ok(!boot.text.includes(token))
   assert.equal(boot.headers['access-control-allow-origin'], undefined)
 
+  const editor = await request(port, { path: '/group-editor.js' })
+  assert.equal(editor.status, 200)
+  const sandbox = {}
+  new Script(editor.text).runInNewContext(sandbox)
+  assert.equal(typeof sandbox.createGroupEditor, 'function')
   const appJs = await request(port, { path: '/app.js' })
   assert.equal(appJs.status, 200)
+  assert.doesNotThrow(() => new Script(appJs.text))
   assert.match(appJs.text, /X-PC-Token/)
   assert.equal((await request(port, { path: '/style.css' })).status, 200)
   assert.equal((await request(port, { path: '/icon.svg' })).status, 200)

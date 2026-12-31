@@ -16,7 +16,7 @@
     tab: 'overview',
     busy: 0,
     refreshing: false,
-    testAll: false,
+    batch: null,
     reloading: false,
     routeSig: '',
     routeDraft: Object.create(null),
@@ -65,6 +65,10 @@
   }
 
   const symbols = {
+    close: 'M6 6l12 12M18 6 6 18',
+    info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v6m0-10v.3',
+    plus: 'M12 5v14M5 12h14',
+    pencil: 'm15 5 4 4M4 16 17 3a2 2 0 0 1 3 3L7 19l-4 1Z',
     dashboard: 'M4 3h5q1 0 1 1v6H3V4q0-1 1-1Zm10 0h6q1 0 1 1v6h-7ZM3 14h7v7H4q-1 0-1-1Zm11 0h7v6q0 1-1 1h-6Z',
     file: 'M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Zm0 0v6h7M8 13h8M8 17h5',
     globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-8 10 0 20 8-10 0-20Z',
@@ -314,7 +318,7 @@
     if (!starting) ui.startupChecks = 0
     const interval = starting && ui.startupChecks < 4 ? 100 * 2 ** ui.startupChecks++ : 2000
     ui.refreshTimer = setTimeout(() => {
-      if ((ui.busy > 0 && !ui.powerBusy) || ui.testAll) scheduleRefresh()
+      if (ui.busy > 0 && !ui.powerBusy) scheduleRefresh()
       else refresh()
     }, interval)
   }
@@ -340,6 +344,8 @@
           || snapshot.status.uptimeMs < (ui.snap?.status?.uptimeMs || 0)) {
         ui.selectedGroup = null
         ui.delays.clear()
+        ui.batch = null
+        ui.testing = new Set()
         ui.routeDraft = Object.create(null)
         ui.routeSig = ''
       }
@@ -554,6 +560,49 @@
     return el('div', { class: 'empty' }, icon(symbol), el('b', null, title), caption ? el('span', null, caption) : null)
   }
 
+  function planVolume(value) {
+    if (!Number.isFinite(value)) return '—'
+    if (value > 0 && value < 1024 ** 3) return volume(value)
+    return Number((value / 1024 ** 3).toFixed(1)) + ' GB'
+  }
+
+  /** Show the plan usage of the active profile: used share, total, expiry. */
+  function showQuota(profile, notices) {
+    const quota = profile?.quota || {}
+    const days = quota.expiresAt ? Math.ceil((quota.expiresAt - Date.now()) / 86400000) : null
+    const expiry = $('#ov-expiry')
+    expiry.classList.toggle('hidden', days === null)
+    expiry.textContent = days === null ? '' : days <= 0 ? '已到期' : '剩余 ' + days + ' 天'
+    expiry.classList.toggle('expired', days !== null && days <= 7)
+    expiry.title = quota.expiresAt ? '到期时间 ' + new Date(quota.expiresAt).toLocaleString('zh-CN') : ''
+    const known = Number.isFinite(quota.percent) && quota.total > 0 && Number.isFinite(quota.used)
+    const editable = !quota.reportedTotal && (Number.isFinite(quota.remaining) || Number.isFinite(quota.used) || quota.manualTotal)
+    const label = known ? quota.percent + '% 已用'
+      : Number.isFinite(quota.remaining) ? '剩余 ' + planVolume(quota.remaining)
+      : Number.isFinite(quota.used) ? '已用 ' + planVolume(quota.used)
+      : quota.total ? '总量 ' + planVolume(quota.total)
+      : notices?.[0] || (profile ? (profile.type === 'url' ? '订阅未提供用量' : '本地配置') : '导入订阅或 YAML')
+    $('#plan-refresh').classList.toggle('hidden', profile?.type !== 'url')
+    $('#ov-plan').textContent = label
+    $('#ov-plan').title = [known ? '剩余 ' + planVolume(quota.remaining) : '', ...(notices || [])].filter(Boolean).join('\n') || label
+    $('#plan-size').textContent = known ? planVolume(quota.used) + ' / ' + planVolume(quota.total) : ''
+    $('#plan-edit').classList.toggle('hidden', !editable)
+    $('#plan-edit').textContent = quota.manualTotal ? '修改' : '设置总量'
+    const meter = $('#plan-meter')
+    meter.classList.toggle('hidden', !known)
+    meter.dataset.alert = String(known && quota.percent >= 90)
+    if (known) {
+      meter.setAttribute('aria-valuenow', String(quota.percent))
+      meter.setAttribute('aria-valuetext', label + '，' + $('#plan-size').textContent)
+      const fill = $('#plan-fill')
+      fill.style.width = Math.min(100, quota.used / quota.total * 100) + '%'
+      fill.classList.toggle('hidden', quota.used === 0)
+    } else {
+      meter.removeAttribute('aria-valuenow')
+      meter.removeAttribute('aria-valuetext')
+    }
+  }
+
   function renderOverview() {
     const { status, proxies = {}, traffic, profiles, providerRoutes } = ui.snap
     const groups = proxies.groups || []
@@ -572,9 +621,7 @@
       ? (proxies.nodeCount ?? profile.proxyCount) + ' 个节点 · ' + (groups.length || profile.groupCount) + ' 个策略组'
       : '尚未选择配置'
     const notices = proxies.notices?.length ? proxies.notices : profile?.notices
-    const plan = notices?.[0] || (profile ? (profile.type === 'url' ? '在线订阅' : '本地配置') : '导入订阅或 YAML')
-    $('#ov-plan').textContent = plan
-    $('#ov-plan').title = notices?.join('\n') || plan
+    showQuota(profile, notices)
     $('#ov-mixed').textContent = status.mixedPort || '—'
     $('#ov-controller').textContent = status.controllerPort || '—'
     $('#route-count').textContent = fixed.length
@@ -717,39 +764,100 @@
   }
 
   async function testOne(name) {
-    if (ui.testing.has(name) || ui.testAll) return
-    ui.testing.add(name)
+    const testing = ui.testing
+    if (testing.has(name) || ui.batch?.running) return
+    testing.add(name)
     renderNodes()
     try {
-      const result = await cmd('proxies.test', { name })
+      const result = await cmd('proxies.test', { name, profileId: ui.snap.status.activeProfileId })
+      if (testing !== ui.testing) return
       ui.delays.set(name, { delay: result.delay || 0, at: Date.now() })
       toast(name + (result.delay ? ' · ' + result.delay + ' ms' : ' · 超时或无响应'))
     } catch (error) {
+      if (testing !== ui.testing) return
       ui.delays.set(name, { delay: 0, at: Date.now() })
       toast(String(error?.message || error), true)
     } finally {
-      ui.testing.delete(name)
+      testing.delete(name)
       renderNodes()
       await refresh()
     }
   }
 
-  async function testAll() {
-    if (ui.testAll || ui.testing.size) return
-    ui.testAll = true
-    renderNodes()
-    try {
-      const result = await cmd('proxies.testAll')
-      const results = Object.entries(result.results || {})
-      for (const [name, delay] of results) ui.delays.set(name, { delay: delay || 0, at: Date.now() })
-      toast('测速完成 · ' + results.filter(([, delay]) => delay > 0).length + ' / ' + results.length + ' 个节点可用')
-    } catch (error) {
-      toast(String(error?.message || error), true)
-    } finally {
-      ui.testAll = false
-      renderNodes()
-      await refresh()
+  function displayedGroup() {
+    const groups = ui.snap.proxies.groups || []
+    const primary = currentGroup()
+    return groups.find(option => option.name === ui.selectedGroup)
+      || (primary?.type === 'Selector' ? primary : groups.find(option => option.type === 'Selector') || primary)
+  }
+
+  const skippedNames = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', 'DNS'])
+  const skippedTypes = new Set(['Direct', 'Reject', 'RejectDrop', 'Pass', 'Compatible', 'Dns', 'DNS'])
+  function canMeasure(node) {
+    return !Object.hasOwn(groupLabels, node.type) && !skippedNames.has(node.name) && !skippedTypes.has(node.type)
+  }
+
+  function renderProgress(group) {
+    const batch = ui.batch
+    const visible = batch && (batch.running || batch.group === group?.name)
+    $('#test-progress').classList.toggle('hidden', !visible)
+    if (!visible) return
+    const done = batch.success + batch.failed
+    const phase = batch.running ? (batch.cancelled ? '正在停止' : '正在测速')
+      : batch.cancelled ? '已停止' : '测速完成'
+    $('#test-title').textContent = batch.group + ' · ' + phase
+    $('#test-count').textContent = done + ' / ' + batch.total + ' 已完成'
+    $('#test-running').textContent = '测速中 ' + (batch.running ? ui.testing.size : 0)
+    $('#test-success').textContent = '成功 ' + batch.success
+    $('#test-failed').textContent = '超时或失败 ' + batch.failed
+    $('#test-dismiss').textContent = batch.running ? '停止' : '收起'
+    $('#test-dismiss').disabled = batch.running && batch.cancelled
+    $('#test-meter').max = batch.total
+    $('#test-meter').value = done
+  }
+
+  async function testGroup() {
+    if (!ui.snap?.status.running || ui.batch?.running || ui.testing.size) return
+    const group = displayedGroup()
+    const names = [...new Set(group?.nodes.filter(canMeasure).map(node => node.name))]
+    if (!names.length) return
+    const profileId = ui.snap.status.activeProfileId
+    const batch = {
+      group: group.name, total: names.length, success: 0, failed: 0,
+      waiting: new Set(names), running: true, cancelled: false,
     }
+    ui.batch = batch
+    const testing = ui.testing
+    let frame = 0
+    let cursor = 0
+    const worker = async () => {
+      while (cursor < names.length && !batch.cancelled && ui.batch === batch) {
+        const name = names[cursor++]
+        batch.waiting.delete(name)
+        testing.add(name)
+        let delay = 0
+        try {
+          const result = await cmd('proxies.test', { name, profileId, timeout: 5000 })
+          if (Number.isFinite(result.delay) && result.delay > 0) delay = result.delay
+        } catch {} finally {
+          testing.delete(name)
+        }
+        if (ui.batch !== batch) return
+        if (delay) batch.success++
+        else batch.failed++
+        ui.delays.set(name, { delay, at: Date.now() })
+        if (!frame) frame = requestAnimationFrame(() => { frame = 0; renderNodes() })
+      }
+    }
+    const workers = Array.from({ length: Math.min(4, names.length) }, worker)
+    renderNodes()
+    await Promise.all(workers)
+    if (frame) cancelAnimationFrame(frame)
+    if (ui.batch !== batch) return
+    batch.running = false
+    batch.waiting.clear()
+    renderNodes()
+    await refresh()
   }
 
   function chooseGroup(name) {
@@ -774,16 +882,33 @@
     }
   }
 
+  const groupEditor = createGroupEditor({
+    $, el, icon, cmd, toast, nodeIdentity, snapshot: () => ui.snap,
+    changed: async name => {
+      ui.batch = null
+      ui.tabSig = ui.nodeSig = ''
+      await refresh()
+      chooseGroup(name || currentGroup()?.name)
+    },
+  })
+
   function renderNodes() {
     if (!ui.snap || ui.tab !== 'nodes') return
     const { status, proxies } = ui.snap
     const groups = proxies.groups || []
     const primary = currentGroup()
-    const group = groups.find(option => option.name === ui.selectedGroup)
-      || (primary?.type === 'Selector' ? primary : groups.find(option => option.type === 'Selector') || primary)
-    const testAllButton = $('#btn-test-all')
-    testAllButton.disabled = !status.running || ui.testAll || ui.testing.size > 0 || !group || proxies.nodeCount === 0
-    $('#btn-test-all span').textContent = ui.testAll ? '测速中…' : '全部测速'
+    const group = displayedGroup()
+    const custom = status.customGroups?.find(item => item.name === group?.name)
+    groupEditor.update(group, custom, primary, chooseNode, ui.selecting)
+    const testingGroup = Boolean(ui.batch?.running)
+    const testButton = $('#btn-test-group')
+    const count = group?.nodes.filter(canMeasure).length || 0
+    testButton.disabled = !status.running || testingGroup || ui.testing.size > 0 || !count
+    testButton.title = count ? '测试「' + group.name + '」中的 ' + count + ' 个节点，搜索不影响范围' : '本组没有可测速的节点'
+    $('#btn-test-group span').textContent = testingGroup ? '测速中…' : '本组测速'
+    $('#group-edit').disabled = testingGroup
+    if (testingGroup) $('#group-new').disabled = true
+    renderProgress(group)
     const tabs = $('#group-tabs')
     const box = $('#groups')
     const info = $('#nodes-hint')
@@ -801,20 +926,22 @@
       box.replaceChildren(empty)
       return
     }
-    const tabSig = JSON.stringify([group.name, groups.map(option => [option.name, option.type, option.nodes.length])])
+    const customNames = new Set(status.customGroups?.map(item => item.name))
+    const countMembers = entry => customNames.has(entry.name) ? entry.nodes.filter(node => node.name !== 'REJECT').length : entry.nodes.length
+    const tabSig = JSON.stringify([group.name, groups.map(option => [option.name, option.type, countMembers(option)]), [...customNames]])
     if (tabSig !== ui.tabSig) {
       ui.tabSig = tabSig
       tabs.replaceChildren(...groups.map(option => el('button', {
         type: 'button', class: option === group ? 'on' : '', 'aria-pressed': String(option === group),
         onclick: () => chooseGroup(option.name), title: option.name + ' · ' + groupLabels[option.type],
-      }, prettyName(option.name), el('span', null, option.nodes.length))))
+      }, customNames.has(option.name) ? icon('bolt') : null, prettyName(option.name), el('span', null, countMembers(option)))))
       const activeTab = tabs.querySelector('.on')
       if (activeTab) tabs.scrollLeft = Math.max(0, activeTab.offsetLeft - tabs.offsetLeft - 16)
     }
     const query = $('#node-search').value.trim().toLowerCase()
     const order = $('#node-sort').value
     const selectable = group.type === 'Selector'
-    const nodes = group.nodes.filter(node => [node.name, node.type, prettyName(node.name), groupLabels[node.type]]
+    const nodes = group.nodes.filter(node => (!custom || node.name !== 'REJECT') && [node.name, node.type, prettyName(node.name), groupLabels[node.type]]
       .filter(Boolean).join(' ').toLowerCase().includes(query))
     for (const [name, result] of ui.delays) {
       if (Date.now() - result.at >= 30000) ui.delays.delete(name)
@@ -823,12 +950,12 @@
     else if (order === 'name') nodes.sort((first, second) => first.name.localeCompare(second.name, 'zh-CN', { numeric: true }))
     $('#group-heading').textContent = (groupLabels[group.type] || group.type) + ' · ' + nodes.length + ' 项'
     const state = group.now ? '当前选择 ' + prettyName(withoutFlag(group.now)) : '暂无固定节点'
-    info.textContent = (selectable ? state : '核心自动管理 · ' + state) + (status.mode === 'direct' ? ' · 直连模式下不使用代理' : '')
-    const signature = JSON.stringify([group.name, group.now, group.type, nodes, groups.map(option => option.now), order, query, ui.testAll, ui.selecting, [...ui.testing], [...ui.delays]])
+    info.textContent = (custom && !countMembers(group) ? '组内暂无可用节点' : selectable ? state : '核心自动管理 · ' + state) + (status.mode === 'direct' ? ' · 直连模式下不使用代理' : '')
+    const signature = JSON.stringify([group.name, group.now, group.type, nodes, groups.map(option => option.now), order, query, testingGroup, ui.selecting, [...ui.testing], [...ui.delays]])
     if (ui.nodeSig === signature) return
     ui.nodeSig = signature
     if (!nodes.length) {
-      box.replaceChildren(emptyState('search', query ? '没有匹配的节点' : '该组没有可用节点', query ? '试试其他名称或协议' : '订阅信息已从节点列表中移除'))
+      box.replaceChildren(emptyState('search', query ? '没有匹配的节点' : '该组没有可用节点', query ? '试试其他名称或协议' : custom ? '已暂停该组出站，请编辑策略组或更新订阅' : '订阅信息已从节点列表中移除'))
       return
     }
     const grid = el('div', { class: 'nodes' })
@@ -849,10 +976,11 @@
       const item = el('div', { class: 'node' + (selected ? ' on' : '') }, main)
       if (linkedGroup) {
         item.append(el('button', { type: 'button', class: 'node-test', title: '查看策略组', 'aria-label': '查看策略组 ' + node.name, onclick: () => chooseGroup(node.name) }, icon('right')))
-      } else if (!['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE'].includes(node.name)) {
+      } else if (canMeasure(node)) {
         item.append(el('button', { type: 'button', class: 'node-test', title: '测试延迟', 'aria-label': '测试延迟 ' + node.name,
-          disabled: ui.testing.has(node.name) || ui.testAll, onclick: () => testOne(node.name) },
-        ui.testing.has(node.name) ? '测速中' : latency(measuredDelay(node))))
+          disabled: ui.testing.has(node.name) || testingGroup, onclick: () => testOne(node.name) },
+        ui.testing.has(node.name) ? el('span', { class: 'delay testing' }, '测速中')
+          : ui.batch?.waiting.has(node.name) ? el('span', { class: 'delay' }, '待测速') : latency(measuredDelay(node))))
       }
       grid.append(item)
     }
@@ -1111,7 +1239,70 @@
     }, '已保存并设为当前配置', button, '保存中…')
   })
 
-  $('#btn-test-all').addEventListener('click', () => testAll())
+  $('#btn-test-group').addEventListener('click', testGroup)
+  $('#test-dismiss').addEventListener('click', () => {
+    if (ui.batch?.running) ui.batch.cancelled = true
+    else ui.batch = null
+    renderNodes()
+  })
+
+  // ── dialogs (strategy group editor, plan size) ─────────────────────────
+  for (const modal of document.querySelectorAll('.nova-dialog')) {
+    for (const close of modal.querySelectorAll('.dialog-dismiss, .dialog-cancel')) {
+      close.addEventListener('click', () => modal.close('cancel'))
+    }
+    modal.addEventListener('click', event => {
+      if (event.target !== modal || modal.getAttribute('aria-busy') === 'true') return
+      const bounds = modal.getBoundingClientRect()
+      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) modal.close('cancel')
+    })
+  }
+
+  const selectedProfile = () => ui.snap?.profiles?.profiles.find(profile => profile.id === ui.snap.profiles.activeId)
+  const quotaDialog = $('#quota-dialog')
+
+  $('#plan-refresh').addEventListener('click', event => {
+    const profile = selectedProfile()
+    if (profile?.type !== 'url') return
+    const button = event.currentTarget
+    button.classList.add('spinning')
+    run(async () => {
+      await cmd('profiles.update', { id: profile.id })
+      delete ui.profileText[profile.id]
+      if (ui.openProfile === profile.id) ui.openProfile = null
+    }, '订阅已更新', button).finally(() => button.classList.remove('spinning'))
+  })
+  $('#plan-edit').addEventListener('click', () => {
+    const profile = selectedProfile()
+    if (!profile) return
+    quotaDialog.dataset.profile = profile.id
+    $('#quota-gb').value = profile.quota?.manualTotal ? profile.quota.manualTotal / 1024 ** 3 : ''
+    $('#quota-caption').textContent = '「' + profile.name + '」未提供总量，请填写实际套餐额度。清空可移除手动设置。'
+    $('#quota-error').classList.add('hidden')
+    quotaDialog.showModal()
+    $('#quota-gb').focus()
+  })
+  $('#quota-save').addEventListener('click', async event => {
+    const button = event.currentTarget
+    const input = $('#quota-gb')
+    const totalGB = input.value ? Number(input.value) : null
+    button.disabled = true
+    try {
+      if (!input.validity.valid) throw new Error('请输入有效的套餐总量')
+      await cmd('profiles.quota', { id: quotaDialog.dataset.profile, totalGB })
+      quotaDialog.close()
+      await refresh()
+    } catch (error) {
+      $('#quota-error').textContent = error.message
+      $('#quota-error').classList.remove('hidden')
+    } finally {
+      button.disabled = false
+    }
+  })
+  $('#quota-gb').addEventListener('keydown', event => {
+    if (event.key === 'Enter') $('#quota-save').click()
+  })
+
   $('#btn-logs-refresh').addEventListener('click', (event) => {
     const button = event.currentTarget
     button.disabled = true

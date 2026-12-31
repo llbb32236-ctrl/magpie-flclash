@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { ProxyCenterHost } from '../lib/app.mjs'
@@ -209,17 +210,89 @@ test('profile details separate notices while stopped and leave the original YAML
   assert.deepEqual((await host.snapshot()).profiles.profiles[0].notices, [])
 })
 
-test('batch testing checks each real node exactly once and skips group targets and built-ins', async (context) => {
+test('delay tests use the active profile and distinguish inline nodes from provider members', async context => {
   const { host } = await setup(context)
-  host.core.running = host.core.ready = true
-  host.proxies = async () => ({ groups: [
-    { nodes: [{ name: 'DIRECT' }, { name: '自动', type: 'URLTest' }, { name: '机场 01' }] },
-    { nodes: [{ name: '机场 01' }, { name: '机场 02' }, { name: '套餐到期：2027-12-31' }] },
-  ] })
+  const { profile } = await host.addProfile({ content: SAMPLE_YAML })
   const calls = []
-  host.testNode = async name => { calls.push(name); return { delay: 50 } }
-  await host.testAllNodes()
-  assert.deepEqual(calls.sort(), ['机场 01', '机场 02'])
+  const controller = http.createServer((request, response) => {
+    const url = new URL(request.url, 'http://localhost')
+    calls.push(decodeURIComponent(url.pathname))
+    if (url.pathname === '/providers/proxies') {
+      response.end(JSON.stringify({ providers: { '集合 1': { proxies: [{ name: '美国 01' }, { name: '美国 02' }] } } }))
+      return
+    }
+    response.end(JSON.stringify({ delay: 62 }))
+  })
+  controller.listen(0, '127.0.0.1')
+  await once(controller, 'listening')
+  context.after(() => controller.close())
+  host.core.controllerPort = controller.address().port
+  host.core.running = host.core.ready = true
+  host.core.knownNames = new Set(['A'])
+  await assert.rejects(host.dispatch('proxies.test', { name: 'A', profileId: 'stale' }), /配置已更换/)
+  await assert.rejects(host.dispatch('proxies.testAll'), /未知操作/)
+  const measure = name => host.dispatch('proxies.test', { name, profileId: profile.id })
+  assert.equal((await measure('A')).delay, 62)
+  const results = await Promise.all(['美国 01', '美国 02'].map(measure))
+  assert.deepEqual(results.map(result => result.delay), [62, 62])
+  assert.deepEqual(calls.sort(), [
+    '/proxies/A/delay', '/providers/proxies', '/providers/proxies/集合 1/美国 01/healthcheck',
+    '/providers/proxies/集合 1/美国 02/healthcheck',
+  ].sort())
+})
+
+const GROUP_YAML = [
+  'proxies:',
+  '  - {name: "🇺🇸 US 洛杉矶 01", type: ss, server: 192.0.2.1, port: 443, cipher: aes-128-gcm, password: x}',
+  '  - {name: "🇭🇰 HK 香港 01", type: ss, server: 192.0.2.2, port: 443, cipher: aes-128-gcm, password: x}',
+  'proxy-groups:',
+  '  - {name: "主线路", type: select, proxies: ["🇺🇸 US 洛杉矶 01", "🇭🇰 HK 香港 01"]}',
+  'rules:',
+  '  - MATCH,主线路',
+].join('\n')
+
+test('the plan usage of a profile is reported and can be set by hand', async (context) => {
+  const { host } = await setup(context)
+  const { profile } = await host.addProfile({ content: SAMPLE_YAML })
+  host.state.profiles[0].userInfo = { upload: 10 * 1024 ** 3, download: 20 * 1024 ** 3, total: 100 * 1024 ** 3 }
+  host.save()
+  const snap = await host.snapshot()
+  assert.equal(snap.profiles.profiles[0].quota.percent, 30)
+  assert.equal(snap.profiles.profiles[0].quota.total, 100 * 1024 ** 3)
+  const quota = await host.dispatch('profiles.quota', { id: profile.id, totalGB: 200 })
+  assert.equal(quota.manualTotal, 200 * 1024 ** 3)
+  const cleared = await host.dispatch('profiles.quota', { id: profile.id, totalGB: null })
+  assert.equal(cleared.manualTotal, null)
+})
+
+test('the own strategy groups are listed, saved and deleted without touching the subscription file', async (context) => {
+  const { host } = await setup(context)
+  const { profile } = await host.addProfile({ content: GROUP_YAML })
+  const original = (await host.readProfile({ id: profile.id })).content
+  const catalog = await host.dispatch('groups.catalog', { profileId: profile.id })
+  assert.deepEqual(catalog.nodes.map(node => node.name), ['🇺🇸 US 洛杉矶 01', '🇭🇰 HK 香港 01'])
+  assert.deepEqual(catalog.groups, [])
+  const saved = await host.dispatch('groups.save', { profileId: profile.id, name: '美国优选', kind: 'region', regions: ['US'] })
+  assert.equal(saved.group.name, '美国优选')
+  assert.equal(host.state.profiles[0].customGroups.length, 1)
+  assert.equal((await host.readProfile({ id: profile.id })).content, original)
+  assert.deepEqual((await host.status()).customGroups.map(group => group.name), ['美国优选'])
+  const { analyzeProfile } = await import('../lib/subscription.mjs')
+  const runtime = host.applyCustomGroups(host.baseConfig(analyzeProfile(original).data), host.state.profiles[0].customGroups)
+  const own = runtime['proxy-groups'].find(group => group.name === '美国优选')
+  assert.equal(own.type, 'url-test')
+  assert.ok(runtime['proxy-groups'].find(group => group.name === '主线路').proxies.includes('美国优选'))
+  await host.dispatch('groups.delete', { profileId: profile.id, id: saved.group.id })
+  assert.equal(host.state.profiles[0].customGroups.length, 0)
+  assert.equal((await host.readProfile({ id: profile.id })).content, original)
+})
+
+test('a group of another profile is never saved into the active one', async (context) => {
+  const { host } = await setup(context)
+  const { profile } = await host.addProfile({ content: GROUP_YAML })
+  const reply = await host.handleRpc({ action: 'groups.save', args: { profileId: 'other', name: '美国优选', kind: 'region', regions: ['US'] } })
+  assert.equal(reply.ok, false)
+  assert.equal(host.state.profiles[0].customGroups, undefined)
 })
 
 test('page settings can never change the executable, network targets or listening ports', async context => {

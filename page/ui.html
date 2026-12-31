@@ -116,10 +116,36 @@
           <input class="switch" type="checkbox" id="chk-autostart" aria-label="启动插件时自动连接">
         </label>
         <article class="card metric">
-          <div class="card-head"><h2><i data-icon="file"></i>当前配置</h2><button class="icon-btn" data-go="profiles" aria-label="管理配置" title="管理配置"><i data-icon="right"></i></button></div>
-          <button class="headline" data-go="profiles" id="ov-profile">—</button>
+          <div class="card-head">
+            <h2><i data-icon="file"></i>当前配置</h2>
+            <div class="plan-actions">
+              <button class="icon-btn hidden" id="plan-refresh" type="button" aria-label="更新当前订阅" title="更新当前订阅和用量"><i data-icon="refresh"></i></button>
+              <button class="icon-btn" data-go="profiles" aria-label="管理配置" title="管理配置"><i data-icon="right"></i></button>
+            </div>
+          </div>
+          <div class="plan-name">
+            <button class="headline" data-go="profiles" id="ov-profile">—</button>
+            <span id="ov-expiry" class="hidden"></span>
+          </div>
           <div class="meta" id="ov-profile-stats"></div>
-          <div class="metric-foot" id="ov-plan"></div>
+          <div class="plan-usage">
+            <div class="plan-values">
+              <span id="ov-plan">—</span>
+              <span id="plan-size"></span>
+              <button type="button" class="text-btn hidden" id="plan-edit">设置总量</button>
+            </div>
+            <div id="plan-meter" class="plan-meter hidden" role="progressbar" aria-label="套餐流量已用比例" aria-valuemin="0" aria-valuemax="100">
+              <svg id="plan-fill" class="plan-fill" aria-hidden="true" width="0" height="10">
+                <defs>
+                  <pattern id="plan-wave" patternUnits="userSpaceOnUse" width="16" height="10">
+                    <path d="M-4 1.9C0 1.9 0 8.1 4 8.1S8 1.9 12 1.9 16 8.1 20 8.1" fill="none" stroke="currentColor" stroke-width="3.2"/>
+                  </pattern>
+                </defs>
+                <rect width="100%" height="10" fill="url(#plan-wave)"/>
+              </svg>
+              <span class="plan-remaining"></span><i></i>
+            </div>
+          </div>
         </article>
         <article class="card metric">
           <div class="card-head"><h2><i data-icon="cpu"></i>核心信息</h2><button id="btn-details" class="icon-btn" type="button" aria-label="查看运行详情" title="运行详情" aria-expanded="false" aria-controls="core-details"><i data-icon="more"></i></button></div>
@@ -183,14 +209,32 @@
     <section id="tab-nodes" class="panel hidden">
       <div class="card node-panel">
         <div class="card-head node-top">
-          <h2><i data-icon="layers"></i>策略组</h2>
+          <h2><i data-icon="layers"></i>策略组<button id="group-new" class="btn small soft" type="button"><i data-icon="plus"></i>新建策略组</button></h2>
           <div class="actions">
             <label class="search"><i data-icon="search"></i><input type="search" id="node-search" placeholder="搜索节点或协议" aria-label="搜索节点或协议"></label>
             <select id="node-sort" aria-label="节点排序"><option value="default">默认排序</option><option value="delay">延迟优先</option><option value="name">名称排序</option></select>
-            <button id="btn-test-all" class="btn primary" type="button"><i data-icon="activity"></i><span>全部测速</span></button>
+            <button id="btn-test-group" class="btn primary" type="button" disabled><i data-icon="activity"></i><span>本组测速</span></button>
           </div>
         </div>
         <div class="group-tabs" id="group-tabs" aria-label="选择策略组"></div>
+        <div id="group-details" class="group-details hidden">
+          <span class="medallion"><i data-icon="bolt"></i></span>
+          <div class="grow"><b id="custom-name"></b><p id="custom-hint" class="hint"></p><p class="hint hidden" id="retest-status" role="status"></p></div>
+          <button type="button" class="btn small" id="group-edit"><i data-icon="pencil"></i>编辑</button>
+          <button type="button" class="btn primary small" id="group-use">使用此组</button>
+        </div>
+        <div id="groups-offline" class="hidden"></div>
+        <div id="test-progress" class="test-progress hidden">
+          <div class="test-line">
+            <b id="test-title"></b>
+            <span id="test-count" role="status"></span>
+            <span id="test-running"></span>
+            <span id="test-success"></span>
+            <span id="test-failed"></span>
+            <button id="test-dismiss" class="text-btn" type="button">停止</button>
+          </div>
+          <progress id="test-meter" max="1" value="0" aria-labelledby="test-title test-count"></progress>
+        </div>
         <div class="node-info"><h3 id="group-heading"></h3><span class="hint" id="nodes-hint"></span></div>
         <div id="groups"></div>
       </div>
@@ -222,7 +266,53 @@
     </section>
   </main>
 </div>
+<dialog class="nova-dialog group-editor" id="group-dialog" aria-labelledby="editor-title" aria-describedby="editor-caption">
+  <div class="dialog-top">
+    <h2 id="editor-title"><span class="dialog-icon"><i data-icon="layers"></i></span><span id="editor-heading">新建策略组</span></h2>
+    <button class="icon-btn dialog-dismiss" type="button" aria-label="关闭策略组编辑器"><i data-icon="close"></i></button>
+  </div>
+  <div class="editor-body">
+    <p class="hint" id="editor-caption"></p>
+    <label class="editor-field">策略组名称<input type="text" id="group-name" maxlength="48" autocomplete="off" placeholder="例如 美国优选"></label>
+    <div class="editor-modes" role="group" aria-label="分组方式">
+      <button type="button" data-kind="region"><i data-icon="globe"></i>按地区匹配</button>
+      <button type="button" data-kind="manual"><i data-icon="check"></i>手动勾选</button>
+    </div>
+    <p id="editor-help" class="hint"></p>
+    <div id="region-options" aria-label="国家和地区"></div>
+    <div class="editor-filter">
+      <label class="search"><i data-icon="search"></i><input type="search" id="member-search" placeholder="搜索节点" aria-label="查找组内节点"></label>
+      <span id="member-count" role="status"></span>
+      <button id="member-all" class="text-btn" type="button">全选</button>
+    </div>
+    <div id="member-items" aria-label="策略组节点"></div>
+    <p id="editor-error" class="hidden" role="alert"></p>
+  </div>
+  <label class="editor-retest"><span>失败立即复测<small>连接失败时重新测试组内节点，自动避开不可用线路。</small></span><input id="group-retest" class="switch" type="checkbox" checked></label>
+  <div class="dialog-actions">
+    <button id="group-delete" class="btn danger hidden" type="button">删除</button>
+    <button class="btn dialog-cancel" type="button">取消</button>
+    <button id="group-save" class="btn" type="button">仅保存</button>
+    <button id="group-apply" class="btn primary" type="button">保存并使用</button>
+  </div>
+</dialog>
+<dialog class="nova-dialog" id="quota-dialog" aria-labelledby="quota-title">
+  <div class="dialog-top">
+    <span class="dialog-icon"><i data-icon="activity"></i></span>
+    <button class="icon-btn dialog-dismiss" type="button" aria-label="关闭套餐设置"><i data-icon="close"></i></button>
+  </div>
+  <h2 id="quota-title">设置套餐总量</h2>
+  <p class="dialog-copy" id="quota-caption"></p>
+  <label class="quota-field"><input id="quota-gb" aria-label="套餐总量，单位 GB" type="number" inputmode="decimal" min="0.01" step="any" placeholder="输入套餐总量"><span>GB</span></label>
+  <p id="quota-error" role="alert" class="hidden"></p>
+  <div class="dialog-note"><i data-icon="info"></i><span>仅用于本机显示。订阅更新后若提供总量，将优先使用订阅数据。</span></div>
+  <div class="dialog-actions">
+    <button class="btn dialog-cancel" type="button">取消</button>
+    <button class="btn primary" id="quota-save" type="button">保存</button>
+  </div>
+</dialog>
 <div id="toast" class="toast hidden" role="status"></div>
+<script src="group-editor.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 {
   "name": "magpie-proxy-center",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Magpie 代理中心：插件内管理 mihomo 核心、订阅、节点与分流，并可接管 Magpie 全局代理。",
   "type": "module",
   "main": "./index.mjs",
