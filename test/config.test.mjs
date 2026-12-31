@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildMihomoConfig, buildListeners, STRIPPED_KEYS } from '../lib/config.mjs'
+import { buildMihomoConfig, buildListeners } from '../lib/config.mjs'
 
 const PROFILE = {
   'mixed-port': 7890,
@@ -37,9 +37,9 @@ test('strips inbound/controller keys and forces loopback-only values', () => {
   assert.equal(out['proxy-groups'].length, 1)
 })
 
-test('every STRIPPED_KEYS entry is removed from the source before our values are written', () => {
+test('subscription management and listener settings are removed before our values are written', () => {
   const dirty = {}
-  for (const key of STRIPPED_KEYS) dirty[key] = { sentinel: true }
+  for (const key of ['tun', 'port', 'socks-port', 'redir-port', 'tproxy-port', 'external-ui', 'listeners', 'external-controller', 'mixed-port', 'interface-name', 'iptables', 'ebpf']) dirty[key] = { sentinel: true }
   dirty.proxies = PROFILE.proxies
   const out = buildMihomoConfig(dirty, { mixedPort: 18090, controllerPort: 18091, secret: 's' })
   for (const key of ['tun', 'port', 'socks-port', 'redir-port', 'tproxy-port', 'external-ui', 'listeners', 'external-controller', 'mixed-port', 'interface-name', 'iptables', 'ebpf']) {
@@ -124,6 +124,28 @@ test('a profile with no proxies at all falls back to MATCH,DIRECT', () => {
   const out = buildMihomoConfig({}, { mixedPort: 18090, controllerPort: 18091, secret: 's' })
   assert.deepEqual(out.rules, ['MATCH,DIRECT'])
   assert.equal(out['proxy-groups'], undefined)
+})
+
+test('runtime accepts routing features but never imports administrative or extra listening features', () => {
+  const options = { mixedPort: 19090, controllerPort: 19091, secret: 'fixture' }
+  const profile = { ...PROFILE, tunnels: ['local'], ntp: { enable: true }, 'external-controller-cors': {}, authentication: ['placeholder'],
+    'unexpected-inbound': true, 'unified-delay': true, 'tcp-concurrent': true, 'sub-rules': { sub: ['MATCH,PROXY'] } }
+  const runtime = buildMihomoConfig(profile, options)
+  for (const key of ['tunnels', 'ntp', 'external-controller-cors', 'authentication', 'unexpected-inbound']) assert.equal(runtime[key], undefined)
+  assert.equal(runtime['tcp-concurrent'], true)
+  assert.deepEqual(runtime['sub-rules'], profile['sub-rules'])
+  assert.deepEqual(runtime.rules, profile.rules)
+})
+
+test('remote providers require approved endpoints and cannot overwrite sensitive plugin paths', () => {
+  const options = { mixedPort: 18090, controllerPort: 18091, secret: 'test' }
+  const make = provider => ({...PROFILE,'rule-providers':{ads:provider}})
+  const valid = {type:'http',url:'https://rules.example.org/list',behavior:'domain',path:'./rules/list.yaml'}
+  assert.deepEqual(buildMihomoConfig(make(valid),options)['rule-providers'].ads, valid)
+  assert.throws(() => buildMihomoConfig(make({...valid,url:'http://localhost/list'}),options), /HTTPS|本地|内网/)
+  assert.throws(() => buildMihomoConfig(make({...valid,path:'runtime/config.yaml'}),options), /路径/)
+  assert.throws(() => buildMihomoConfig(make({...valid,path:'../list.yaml'}),options), /路径/)
+  assert.throws(() => buildMihomoConfig(make({...valid,path:'state.json'}),options), /路径/)
 })
 
 test('dns.listen is removed while the rest of the resolver settings survive, and geox-url is dropped', () => {

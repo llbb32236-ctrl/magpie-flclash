@@ -1,9 +1,15 @@
-// 代理中心 page script: talks only to the plugin's own service (same origin
-// after page/boot.js navigated here). Every call is a POST carrying the
-// per-host token in X-PC-Token; nothing is read from an unauthenticated GET.
 'use strict';
 (() => {
   const $ = (selector) => document.querySelector(selector)
+  const sessionTag = $('meta[name="pc-session"]')
+  const sessionToken = sessionTag?.content
+  if (!/^[a-f0-9]{48}$/.test(sessionToken || '')) {
+    $('#banner-text').textContent = '插件后端尚未更新，请在 Magpie 中停用再启用代理中心，然后重新打开页面。'
+    $('#banner').classList.remove('hidden')
+    $('#pill-text').textContent = '等待重新加载'
+    return
+  }
+  sessionTag.remove()
 
   const ui = {
     snap: null,
@@ -233,12 +239,15 @@
     setTimeout(() => location.reload(), 300)
   }
 
-  async function api(path, body) {
+  async function api(path, body, accessKey) {
     let response
     try {
       response = await fetch(apiUrl(path), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-PC-Token': String(window.__PC_TOKEN__ || '') },
+        headers: {
+          'Content-Type': 'application/json', 'X-PC-Token': sessionToken,
+          ...(accessKey ? { 'X-PC-Key': encodeURIComponent(accessKey) } : {}),
+        },
         body: JSON.stringify(body ?? {}),
         cache: 'no-store',
       })
@@ -247,6 +256,13 @@
     }
     let data = null
     try { data = await response.json() } catch {}
+    if (response.status === 401) {
+      ui.locked = true
+      $('.shell').classList.add('hidden')
+      $('#access-panel').classList.remove('hidden')
+      $('#access-message').textContent = !accessKey ? '此实例已启用管理密钥。' : data?.error?.message || '请核对管理密钥'
+      throw new Error('需要解锁')
+    }
     if (response.status === 403) {
       reloadForToken()
       throw new Error(data?.error?.message || '页面令牌已失效，正在重新加载…')
@@ -289,15 +305,21 @@
   }
 
   // ── state refresh ───────────────────────────────────────────────────────
-  async function refresh() {
+  async function refresh(accessKey = '') {
+    if (ui.locked && !accessKey) return
     if (ui.refreshing) {
       ui.refreshAgain = true
       return
     }
     ui.refreshing = true
     try {
-      const result = await api('api/state', {})
+      const result = await api('api/state', {}, accessKey)
       if (!result?.ok || !result.value) throw new Error('无效状态')
+      if (ui.locked) {
+        ui.locked = false
+        $('#access-panel').classList.add('hidden')
+        $('.shell').classList.remove('hidden')
+      }
       const snapshot = result.value
       if (ui.snap?.status?.mode !== snapshot.status.mode) ui.selectedGroup = null
       if (ui.snap?.status?.activeProfileId !== snapshot.status.activeProfileId || !snapshot.status.running
@@ -316,6 +338,10 @@
       render()
       if (ui.tab === 'logs') fetchLogs()
     } catch (error) {
+      if (!ui.snap && !ui.locked) {
+        $('#banner-text').textContent = String(error?.message || '暂时无法连接代理中心')
+        $('#banner').classList.remove('hidden')
+      }
       const pill = $('#pill')
       if (pill) {
         pill.className = 'pill bad'
@@ -621,13 +647,19 @@
   }
 
   async function toggleProfileView(id) {
-    if (ui.openProfile === id) { ui.openProfile = null; render(); return }
+    if (ui.openProfile === id) {
+      delete ui.profileText[id]
+      ui.openProfile = null
+      render()
+      return
+    }
+    if (ui.openProfile) delete ui.profileText[ui.openProfile]
     ui.openProfile = id
     render()
     if (ui.profileText[id] === undefined) {
       try {
         const value = await cmd('profiles.read', { id })
-        ui.profileText[id] = value.content || ''
+        if (ui.openProfile === id) ui.profileText[id] = value.content || ''
       } catch (error) {
         ui.profileText[id] = '读取失败：' + String(error?.message || error)
       }
@@ -933,6 +965,12 @@
   }
 
   function setTab(name) {
+    if (ui.openProfile && name !== 'profiles') {
+      ui.openProfile = null
+      ui.profileText = Object.create(null)
+      ui.profileSig = ''
+      $('#profile-list .yaml-view')?.remove()
+    }
     ui.tab = name
     for (const button of document.querySelectorAll('#tabs .tab')) {
       const selected = button.dataset.tab === name
@@ -947,6 +985,18 @@
   }
 
   // ── wiring ──────────────────────────────────────────────────────────────
+  $('#access-submit').addEventListener('click', async event => {
+    const input = $('#access-key')
+    const button = event.currentTarget
+    const key = input.value
+    if (!key) return input.focus()
+    input.value = ''
+    button.disabled = true
+    try { await refresh(key) } finally { button.disabled = false }
+  })
+  $('#access-key').addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) $('#access-submit').click()
+  })
   $('#tabs').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-tab]')
     if (button) setTab(button.dataset.tab)

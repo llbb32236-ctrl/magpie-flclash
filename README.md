@@ -14,7 +14,7 @@ github:llbb32236-ctrl/magpie-flclash
 
 仓库名为 `magpie-flclash`，插件内部包名为 `magpie-proxy-center`。本项目参考了 `mojinhai/magpie-flclash` 的使用方式，两者默认使用相同的本地服务端口，请避免同时启用。
 
-## 代理中心 1.1
+## 代理中心 1.2.0
 
 - **概览** 显示当前节点、策略路径、已测延迟、运行时长、上传下载曲线和 TCP / UDP 连接数。点击节点名称进入对应策略组，点击电源按钮启动或停止核心。核心信息卡右上角的「…」可查看插件版本、端口和数据目录。
 - **配置** 支持 Clash / mihomo 订阅和本地 YAML。列表只显示订阅来源域名，原链接保存在本地用于更新。能识别的流量、重置日、到期日等提示单独展示。查看原文时请注意保护节点凭据。
@@ -29,7 +29,16 @@ github:llbb32236-ctrl/magpie-flclash
 
 速率由 mihomo 的累计流量差值计算，约每两秒采样一次，曲线和峰值展示最近 30 个样本。首次采样、核心停止或统计不可用时显示「—」。连接表只汇总当前活跃连接的出口、策略组、连接数和字节数，不显示访问域名或进程名。核心日志仍可能包含访问记录。
 
-从旧版升级时，先更新插件并重新加载插件宿主，再刷新整个 Magpie 页面。保留原有的 `proxy-center` 数据目录即可沿用配置和选择。旧订阅可通过「更新订阅」刷新离线节点统计和套餐信息。
+## 从 1.1 升级
+
+1. 保留原来的 `proxy-center` 数据目录与订阅，先更新插件。已缓存的同版本官方核心会原地校验，无需重新下载。
+2. 在 Magpie 中停用再启用插件，重新打开整个页面。停用时代理会短暂停止，请避开正在处理的模型请求。概览 → 核心信息 →「…」中应显示插件版本 `1.2.0`。
+3. 公网 HTTPS 订阅和普通 Clash YAML 无需新增设置。检查以下三个例外。
+   - 使用内网、明文 HTTP 或私有 DNS 地址的订阅时，在管理员选项 `trustedSubscriptionOrigins` 中逐个指定可信来源，详见下文。
+   - 自己提供的核心若不属于本版固定的五个构建，需要管理员同时提供可执行文件的 `coreSha256`。
+   - 若管理员为宿主进程配置了 `MAGPIE_PROXY_CENTER_KEY`，打开新页面时需手动解锁。默认不启用额外口令。
+
+配置列表的「查看」会按需取得包含节点凭据的原文，收起或离开配置页后清除页面预览。旧订阅可通过「更新订阅」刷新套餐提示。
 
 ## 目录结构
 
@@ -40,11 +49,14 @@ magpie-flclash/
 ├─ lib/
 │  ├─ service.mjs          127.0.0.1 上的页面与 API 服务（令牌 / CORS / Host 校验）
 │  ├─ app.mjs              控制器：配置、核心生命周期、接管与还原
-│  ├─ config.mjs           从订阅生成 mihomo 运行配置（剥离危险字段）
+│  ├─ config.mjs           从允许的订阅字段生成 mihomo 运行配置
 │  ├─ core.mjs             核心定位、SHA256 校验下载、启动/就绪/终止
 │  ├─ api.mjs              mihomo 外部控制器客户端
 │  ├─ magpie.mjs           对 Magpie settings.json / providers.json 的可还原修改
-│  ├─ subscription.mjs     订阅下载与校验
+│  ├─ subscription.mjs     订阅与 YAML 解析限制
+│  ├─ download.mjs         受限 HTTP(S) 下载与解压
+│  ├─ targets.mjs          来源、域名和 IP 策略
+│  ├─ diagnostics.mjs      日志脱敏、滚动及按需读取
 │  ├─ state.mjs            状态持久化（原子写入）
 │  └─ js-yaml.mjs          YAML 解析（MIT，nodeca/js-yaml）
 ├─ page/
@@ -115,7 +127,9 @@ docker exec -it <容器名> magpie plugin options magpie-proxy-center '{"port":3
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
 | `port` | `3488` | 插件本地 HTTP 服务端口（页面/API）。**自定义 options 时务必保留这个键**，`magpie.service` 靠它找端口。 |
-| `corePath` | 空 | 指定已有的 mihomo 可执行文件（容器内路径），跳过下载。 |
+| `corePath` | 空 | 仅管理员可指定已有的 mihomo 可执行文件，容器中请使用容器内路径。 |
+| `coreSha256` | 空 | 自定义核心或 `bin/` 构建的 64 位十六进制 SHA-256。校验的是解压后的程序。 |
+| `trustedSubscriptionOrigins` | `[]` | 允许访问的额外 HTTP(S) 来源。精确匹配协议、域名和端口，不含路径、查询参数、用户名或密码。 |
 | `autoStart` | `true` | 宿主启动时自动连接（有当前配置就启动核心）。 |
 | `takeOverMagpie` | `true` | 核心就绪后把 Magpie `settings.json` 的 `proxy` 指向本地混合端口。 |
 | `mode` | `rule` | 初始/覆盖代理模式：`rule` / `global` / `direct`。 |
@@ -125,10 +139,25 @@ docker exec -it <容器名> magpie plugin options magpie-proxy-center '{"port":3
 
 > 页面里的「概览」也会把设置写进 `state.json`；**options 里显式给出的键在每次宿主启动时会覆盖页面设置**。所以想让页面管理这些开关，就把 options 保持为默认的 `{"port":3488}`。
 
+### 私有订阅与管理密钥
+
+私有订阅只允许管理员在 Magpie 的插件选项中添加例外。下面仅为格式示例，请替换为实际可信地址。修改选项时合并原有字段，保留 `port`。
+
+```json
+{
+  "port": 3488,
+  "trustedSubscriptionOrigins": ["https://subscriptions.example.internal:8443"]
+}
+```
+
+添加来源会同时信任该来源下的其他路径。请勿授权不可信站点、本地管理服务或元数据服务。普通公网 HTTPS 域名无需加入。若网络开启了 Fake-IP，优先将订阅域名加入真实 IP 解析列表。下载与更新会检查地址，使用已保存的订阅启动核心时不重新下载主订阅。
+
+默认适合单用户、可信主机。共享设备可在启动 Magpie 前为插件宿主设置环境变量 `MAGPIE_PROXY_CENTER_KEY`，使用随机长密钥并确保它传给 Bun 进程。重新加载插件后在新页面确认出现解锁框，未出现则说明此保护未生效。密钥不会保存到浏览器本地存储或传给 mihomo。仅在本机回环或经 HTTPS 的可信连接中输入管理密钥。切勿将密钥写在仓库、网页参数或订阅中。
+
 ## 首次使用
 
 1. 打开「代理中心」→ **配置** → 粘贴订阅链接 → **下载并添加**（或粘贴 Clash / mihomo YAML 保存）。新配置会自动设为当前配置。若「自动连接」已关闭且核心未运行，到「概览」点击电源按钮。
-2. 首次启动核心会从官方 `MetaCubeX/mihomo` v1.19.33 Release 下载约 20 MB 的归档，**校验固定 SHA256** 后解压到 `/config/magpie/proxy-center/core/<平台>-<架构>/mihomo`。下载期间页面「核心状态」显示启动中；容器需要能访问 `github.com`。下载不了就看下文「常见问题」。
+2. 首次启动核心会从官方 `MetaCubeX/mihomo` v1.19.33 Release 下载约 20 MB 的归档，**校验固定 SHA256** 后解压到 `/config/magpie/proxy-center/core/<平台>-<架构>/1.19.33/mihomo`。下载期间页面「核心状态」显示启动中；容器需要能访问 `github.com`。下载不了就看下文「常见问题」。
 3. 核心就绪后：混合代理 `127.0.0.1:18090`（或顺延后的端口），控制器 `127.0.0.1:18091`（带随机 secret）。「概览」会显示版本号、端口、当前配置。
 4. 若「接管 Magpie 全局代理」开着，Magpie 的 `settings.json` 的 `proxy` 会被写成 `http://127.0.0.1:<混合端口>`，Magpie 的模型请求就会走 mihomo。原来值会先被原样记住；停止核心、关闭插件或核心异常退出时只在「当前值仍是我们写入的那个」时才还原，不会覆盖你手改的值。
 5. **节点** 页中，点击手动组内的节点卡切换出口，点击卡片右侧的延迟值或「未测速」检查单个节点。「全部测速」会对各组的实际节点去重后并发测速。
@@ -143,7 +172,7 @@ docker exec -it <容器名> magpie plugin options magpie-proxy-center '{"port":3
 /config/magpie/proxy-center/profiles/<id>.yaml     订阅原文
 /config/magpie/proxy-center/runtime/config.yaml    每次启动生成的 mihomo 运行配置
 /config/magpie/proxy-center/runtime/core.log       mihomo 与插件日志（页面「日志」页读取）
-/config/magpie/proxy-center/core/<平台>-<架构>/mihomo   已校验的核心
+/config/magpie/proxy-center/core/<平台>-<架构>/1.19.33/mihomo   已校验的核心
 /config/magpie/proxy-center/GeoSite.dat、geoip.metadb  从插件 data/ 复制的地理数据
 ```
 
@@ -156,8 +185,7 @@ magpie web 浏览器
        ├─ 读 window.magpie.service → 导航到 /_magpie/plugin/<tok>/_magpie/service/
        │     （桌面版没有 service，直接导航到 http://127.0.0.1:<port>/）
        └─ 本地服务（plugin/lib/service.mjs，只监听 127.0.0.1:<port>）
-            ├─ GET /            → page/ui.html（不含令牌）
-            ├─ GET /boot.js     → window.__PC_TOKEN__ = <每宿主随机 48 hex>
+            ├─ GET /            → 动态生成页面会话，每页独立、不可缓存
             ├─ POST /api/state  → 需要 X-PC-Token，返回快照（不含订阅原文、不含 secret）
             └─ POST /api/cmd    → 需要 X-PC-Token，执行 action（profiles.* / core.* / proxies.* / providerRoutes.* / settings.update / logs）
                  └─ ProxyCenterHost（lib/app.mjs）
@@ -167,23 +195,21 @@ magpie web 浏览器
                       └─ Magpie providers.json ← 分流/还原 proxy
 ```
 
-- 插件宿主进程死掉（Magpie 重启宿主、更新插件等）时，mihomo 以 `detached` 留在自己的会话里；新宿主通过 `core-info.json` + 控制器 `/version` 探测到它后直接**接管**，不会重复拉起，也保留已选节点与分流。探测不到才重新启动。
-- 插件宿主收到 `SIGTERM`/`SIGINT`（插件被禁用、容器停止、options 变更触发重启）时会先停核心、还原 Magpie 的 `proxy` 与供应商 `proxy`，再退出。
-- 页面每 2 秒 `POST /api/state` 轮询一次；命令返回后也会立即刷新。
+- 插件优先启动网页服务，按需加载管理模块和 YAML 解析器。核心启动或下载在后台进行，不阻塞网页。轮询会检查控制器、混合代理端口、首个策略组及分流监听，确认就绪后再接管。
+- 接管已有进程时核对持久化记录、控制器、端口和版本响应。Linux 还会核对启动参数。停止时不会单凭磁盘中的进程号结束进程。
+- 正常退出会尝试停止核心并还原代理。若宿主被强制结束，无法保证立即清理，下次启动会检查残留备份和核心。
+- 页面约每两秒请求一次状态，只有日志页才请求日志内容。
 
-## 安全设计（与 mojinhai/magpie-flclash 的差异）
+## 安全设计与边界
 
-先说明：**任何 Magpie 插件都以 Magpie 宿主用户的权限运行**，能读写 `/config`、能起子进程——这是 Magpie 插件模型本身决定的。以下只是本插件在自己能控制的范围内做的加固：
-
-1. **核心来源可验证**：不内置来路不明的 `bin/mihomo`（mojinhai 的仓库里带了一个 56 MB 的 `bin/mihomo`，普通用户无法核对它是什么）。本插件首次运行时从官方 `MetaCubeX/mihomo` Release 下载 v1.19.33，并按 `lib/core.mjs` 中写死的 SHA256 校验，校验不过直接拒绝；也支持 `corePath` 指向你自己验证过的二进制。
-2. **页面令牌不落 HTML、不进 URL、也没有匿名 GET**：令牌是每个宿主进程随机生成的 48 位 hex，只由 `GET /boot.js`（`Cache-Control: no-store`）交给页面，请求时放在 `X-PC-Token` 头里。`/api/state` 以前是匿名 GET，现在只允许带令牌的 POST；`/api/*` 的 GET 一律 405。快照里不包含订阅 YAML 原文与 mihomo 控制器 secret。
-3. **CORS 只给沙箱页面**：只有 `Origin: null`（`sandbox="allow-scripts"` 的 opaque origin）的 `/api/*` 响应和预检才带 `Access-Control-Allow-Origin: null`；外站 Origin 的 `/api/*` 直接 403；静态页面不带任何 CORS 头。直接从 `http://127.0.0.1:<port>/` 打开页面（同源）也允许，方便你在服务器本机用 SSH 隧道调试。
-4. **Host 校验**：请求的 `Host` 必须是 `127.0.0.1:<port>` / `localhost:<port>` / `[::1]:<port>`，挡住 DNS rebinding。
-5. **接管前的原值备份**：写 Magpie `settings.json` 的 `proxy` 前原样记住原值（包括你原来指向 FlClash 的 `http://127.0.0.1:7890`）；还原只在当前值仍等于我们写入的值时进行。宿主被强杀导致备份残留时，下一次接管会以当前值为新基准，不会把你后来手改的值当成我们的值覆盖掉。供应商 `proxy` 同理。
-6. **还原不漏**：除了停止核心，核心异常退出、宿主 `SIGTERM` 也会还原 Magpie 全局 `proxy` **和所有供应商 `proxy`**（mojinhai 版本里核心停止后供应商 proxy 仍指向死端口）。
-7. **订阅按不可信输入处理**：`buildMihomoConfig` 剥离 `tun`、`port`/`socks-port`/`redir-port`/`tproxy-port`/`mixed-port`、`external-controller*`、`external-ui`、`listeners`、`dns.listen`、`geox-url`、`interface-name`、`iptables`、`ebpf` 等字段，再强制写入回环绑定、随机 `secret`、`allow-lan: false`、`geo-auto-update: false`；订阅里的 HTML 错误页、缺 `name` 的节点、非对象 YAML 会在添加时被拒绝。
-8. **界面只按文本渲染**：节点名、分组名、供应商名、订阅名全部通过 `textContent`/文本节点写入，不拼 `innerHTML`，订阅起恶意名字也注入不了脚本。删除确认是页内二次点击（沙箱 iframe 里 `window.confirm` 会被静默拦截）。
-9. **没有 WMI / 隐藏守护进程**：mojinhai 在 Windows 上通过 WMI 创建隐藏 watchdog 进程；本插件没有常驻守护进程。Linux 容器里靠 detached 核心 + 下一次宿主启动时接管，插件被禁用时靠宿主 `SIGTERM` 清理（若被 `SIGKILL` 强杀，核心会继续运行，直到用页面停止或下次宿主启动；`docker stop` 时容器内所有进程都会结束）。
+1. **访问范围**　本地服务绑定回环地址，校验 Host、来源、请求方法、JSON 类型与体积。沙箱需要 `Origin: null`，因此不把来源当作登录证明。每次加载文档都分配随机会话，空闲一小时后失效。服务不再通过可跨站嵌入的脚本下发令牌。保留 Magpie 登录认证，避免对外映射 `3488`、核心端口及分流端口。
+2. **管理权限**　普通页面设置仅允许更改模式、接管开关和自动连接。主题独立保存。程序路径、摘要、测速地址、端口及受信来源由管理员设置。未配置管理密钥时，可以直接访问回环服务的本机进程仍在信任范围内。
+3. **核心校验**　版本固定为 `v1.19.33`，下载先核验压缩包，启动前核验可执行文件。缓存、插件 `bin/` 及管理员指定的核心都要通过校验。摘要不匹配时拒绝运行。子进程只继承必要环境变量。
+4. **订阅下载**　直接订阅下载默认只允许公网 HTTPS，检查每次跳转、拒绝 HTTPS 降级，连接到已检查的解析地址并校验证书。总超时 30 秒，最多 5 次重定向，响应及解压后均限制 8 MiB，网页命令体限制 2 MiB。YAML 解析有深度和展开预算。替换已存配置前先校验输入。
+5. **运行配置**　保留节点、策略组、规则、DNS、嗅探及常用路由参数。忽略外部控制、TUN、额外监听和隧道等输入。远程规则集与代理集合检查 URL 和存储路径，后续是 mihomo 自行解析、连接与更新，不能把插件下载器的保护等同于容器级出站隔离。只使用可信订阅。
+6. **文件和日志**　完整订阅地址、节点凭据仍需保存在本地以支持无人值守启动和更新，未做静态加密。Linux 下插件私有目录限制为 `0700`，状态及新写入的敏感文件为 `0600`，Windows 依赖用户目录 ACL。日志脱敏并在约 4 MiB 时滚动，最多读取文件末尾 256 KiB、300 行。日志仍可能包含访问域名。请保护数据卷与备份。
+7. **配置还原**　写入代理前持久化原值。若文件在读取后发生变化，放弃本次覆盖。恢复时仅处理仍等于本插件所写的字段。损坏的配置不会用空数据覆盖。请勿让多个实例同时管理同一数据目录。
+8. **部署边界**　插件宿主需要读取 Magpie 配置文件。容器请使用低权限用户，避免特权模式、Docker 套接字和不必要的目录挂载。插件不能替代操作系统的访问控制、网络出口策略和 Magpie 本身的认证。
 
 ## 常见问题
 
@@ -191,12 +217,12 @@ magpie web 浏览器
 
 - 添加订阅/保存 YAML 后配置会**立刻保存并显示**，核心在后台启动（首次启动需要从 GitHub 下载 mihomo 时，页面顶部状态显示「启动中…」，按钮本身不会卡住；下载完成或失败后页面会自动刷新，失败原因显示在顶部横幅和「日志」页）。
 - 容器访问不了 `github.com`：把 mihomo v1.19.33 官方二进制放进容器（例如 `/config/mihomo/mihomo`），然后 `magpie plugin options magpie-proxy-center '{"port":3488,"corePath":"/config/mihomo/mihomo"}'`；或者把二进制放到插件的 `bin/mihomo`（Windows 为 `bin/mihomo.exe`）。也支持 `mihomo-linux-amd64-compatible`（老 CPU）与 `arm64`。
-- 你可以自己在有网的机器上下载并核对 `lib/core.mjs` 里的 SHA256。
+- 非默认构建请从可信发布渠道核对解压后的文件摘要，将其填写到管理员选项 `coreSha256`。不要直接信任校验失败的文件。使用官方固定构建时无需手动填写。
 
 **订阅下载失败**
 
 - 点击「下载并添加」后按钮会立刻变成「下载中…」并禁用（最多等 30 秒）。下载失败时红色提示会显示在页面右下角，例如 `订阅下载失败：HTTP 403`、`订阅下载失败：The operation timed out`、`返回的是 HTML 页面…`。
-- 订阅由运行插件的 Magpie 宿主下载。Windows 桌面版使用本机网络，Docker 部署使用容器网络。如果宿主无法访问订阅站，可以先在「粘贴 YAML 配置」中导入已下载的配置。
+- 订阅由 Magpie 宿主直接下载。确认主机或容器可访问订阅站。内网地址需显式授权来源。不能直接下载时，可粘贴可信的 YAML。
 - 返回 HTML（登录页/错误页）会被识别并提示。
 
 **页面显示 127.0.0.1 无法访问或 `ERR_HTTP_RESPONSE_CODE_FAILURE`**
@@ -224,7 +250,7 @@ magpie web 浏览器
 - 同一份 `state.json` + 默认端口 3488 只适合跑一个实例；多个 Magpie 容器请各自设不同的 `port`、`mixedPort`、`controllerPort`。
 - 官方 mihomo 没有 Windows arm64 构建；该平台请用 `corePath`。Linux x64/arm64、macOS x64/arm64、Windows x64 会自动下载。
 - 随包只带 `GeoSite.dat` 和 `geoip.metadb`；订阅里若用到 `ASN` 规则或 `geodata-mode` 下的 `GeoIP.dat`，需要把对应文件放进 `data/` 或 `<dataDir>`（否则 mihomo 会按其默认地址自行下载）。
-- 已在 Windows x64 上使用 Node 24、Bun 1.3 和真实 mihomo 核心进行测试。Linux 容器内的核心下载和运行尚未实测。
+- 已在 Windows x64 的 Node 24、Bun 1.3 与 Bun 1.5，以及 WSL Ubuntu 24.04 中验证真实 mihomo 核心。WSL 验证不等同于在特定 Linux Docker 环境中直接部署。
 
 ## 开发与测试
 
@@ -235,9 +261,9 @@ npm test
 
 测试覆盖：`lib/config.mjs` 字段剥离/补全/监听器；`lib/subscription.mjs` Base64/YAML/HTML/错误处理；`lib/magpie.mjs` 接管与还原（含用户手改、陈旧备份、供应商字段）；`lib/state.mjs` 原子读写与脏数据清洗；`lib/core.mjs` 固定 SHA、平台识别、zip 解包、核心定位、PID 终止；`lib/api.mjs`；`lib/service.mjs` 令牌/CORS/Host/Origin/405/静态资源与真实 `ProxyCenterHost` 的 HTTP 全链路；`lib/app.mjs` 停止/异常退出还原、选项合并、快照不泄露 secret。
 
-另外做过的冒烟（不在单测里，需要真实的 mihomo v1.19.33 二进制与 Chrome）：
+额外的隔离测试使用真实 mihomo v1.19.33 和无头浏览器。
 
-- 用官方 v1.19.33 Windows 核心跑通：添加配置→自动启动核心（354 ms 就绪）、`tun`/`dns.listen` 被剥离、接管 `settings.json`、控制器列出分组、切换节点、供应商分流（核心日志出现 `Mixed(http+socks)[pc-p1] proxy listening at: 127.0.0.1:18100` 且端口可连）、停止后核心退出并还原 `settings.json` 与 `providers.json`、再次启动恢复接管/分流/节点选择（20 项断言）。
+- 用官方 v1.19.33 Windows 核心跑通：添加配置→自动启动核心、`tun`/`dns.listen` 被剥离、接管 `settings.json`、控制器列出分组、切换节点、供应商分流（核心日志出现 `Mixed(http+socks)[pc-p1] proxy listening at: 127.0.0.1:18100` 且端口可连）、停止后核心退出并还原 `settings.json` 与 `providers.json`、再次启动恢复接管/分流/节点选择（20 项断言）。
 - 通过真实插件入口 `index.mjs`（导出函数 + HTTP API）在 Node 24 与 Bun 1.3.14 下各跑通 14 项断言。
 - 无头 Chrome 打开页面，依次操作概览/配置/节点/分流/日志：模式切换、节点切换、单节点测速、供应商应用分流、两次点击删除、YAML 预览，0 运行时异常、0 console error。
 

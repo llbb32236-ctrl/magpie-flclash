@@ -8,11 +8,10 @@
 // navigates itself to this service: straight to 127.0.0.1 on the desktop, or
 // through `magpie.service` (Magpie's reverse proxy under the page token) when
 // the window is a browser on another computer (`magpie web`).
-import { ProxyCenterHost } from './lib/app.mjs'
 import { createService, normalizePort } from './lib/service.mjs'
 
 let host = null
-let started = false
+let hostReady = null
 let service = null // { port, handle }
 
 function serviceLog(message) {
@@ -25,15 +24,14 @@ function serviceLog(message) {
 }
 
 function getHost() {
-  if (!host) host = new ProxyCenterHost({})
-  return host
+  return hostReady
 }
 
 function ensureService(portValue) {
   const port = normalizePort(portValue)
   if (service && service.port === port) return service
   if (service) { try { service.handle.close() } catch {} }
-  const handle = createService({ port, getHost, log: serviceLog })
+  const handle = createService({ port, getHost, log: serviceLog, accessKey: process.env.MAGPIE_PROXY_CENTER_KEY })
   service = { port, handle }
   return service
 }
@@ -44,7 +42,10 @@ async function shutdown(signal) {
   shuttingDown = true
   serviceLog(`${signal} received, stopping core`)
   try { if (service) service.handle.close() } catch {}
-  try { if (host) await host.stopCore() } catch {}
+  if (host) {
+    host.disposed = true
+    try { await host.stopCore() } catch {}
+  }
   process.exit(0)
 }
 try { process.on('SIGTERM', () => { shutdown('SIGTERM') }) } catch {}
@@ -58,16 +59,21 @@ try { process.on('SIGINT', () => { shutdown('SIGINT') }) } catch {}
  */
 export const ProxyCenterPlugin = async (_input, options = {}) => {
   const opts = options && typeof options === 'object' ? options : {}
-  const app = getHost()
   ensureService(opts.port)
-  if (!started) {
-    started = true
-    app.init(opts).catch((error) => {
-      app.lastError = String(error?.message || error)
-      app.log(`init failed: ${app.lastError}`)
+  if (!hostReady) {
+    hostReady = import('./lib/app.mjs').then(({ ProxyCenterHost }) => {
+      if (shuttingDown) throw new Error('插件正在退出')
+      host = new ProxyCenterHost()
+      host.init(opts).catch(error => {
+        host.lastError = String(error?.message || error)
+        host.log('init failed: ' + host.lastError)
+      })
+      return host
     })
+    hostReady.catch(() => serviceLog('代理中心初始化失败，请核对 state.json 及目录权限'))
   } else {
-    app.applyOptions(opts)
+    const controller = await hostReady
+    controller.applyOptions(opts)
   }
   return {}
 }

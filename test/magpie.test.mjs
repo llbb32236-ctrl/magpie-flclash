@@ -167,6 +167,38 @@ test('a stale provider backup is rebased on the value the user set since', (t) =
   assert.equal(readProvidersFile(dir).raw.providers[0].proxy, 'http://10.0.0.5:3128')
 })
 
+test('takeover leaves unreadable settings intact and never erases a pending backup', context => {
+  const dir = tempDir(context)
+  const state = freshState()
+  const file = path.join(dir, 'settings.json')
+  fs.writeFileSync(file, '{unfinished')
+  assert.throws(() => takeOverSettings(dir, state, MIXED), /settings.json/)
+  assert.equal(fs.readFileSync(file, 'utf8'), '{unfinished')
+  writeJson(file, { proxy: 'old' })
+  takeOverSettings(dir, state, MIXED)
+  fs.writeFileSync(file, 'invalid')
+  assert.throws(() => restoreSettings(dir, state), /settings.json/)
+  assert.equal(state.proxyBackup.value, 'old')
+})
+
+test('backup persistence precedes takeover and concurrent edits are not overwritten', context => {
+  const dir = tempDir(context)
+  const state = freshState()
+  const file = path.join(dir, 'settings.json')
+  writeJson(file, { proxy: 'old', theme: 'light' })
+  assert.throws(() => takeOverSettings(dir, state, MIXED, () => {
+    assert.equal(state.proxyBackup.value, 'old')
+    assert.equal(state.proxyApplied, MIXED)
+    writeJson(file, { proxy: 'manual', theme: 'dark' })
+  }), /变化|其他/)
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { proxy: 'manual', theme: 'dark' })
+  const fileProviders = path.join(dir, 'providers.json')
+  const providers = { providers: [{ id: 'source', proxy: 'old' }] }
+  writeJson(fileProviders, providers)
+  assert.throws(() => setProviderProxy(dir, freshState(), 'source', MIXED, () => { throw new Error('save failed') }), /save failed/)
+  assert.deepEqual(JSON.parse(fs.readFileSync(fileProviders, 'utf8')), providers)
+})
+
 test('unknown provider id or broken providers.json is reported, not thrown', (t) => {
   const dir = tempDir(t)
   assert.equal(readProvidersFile(dir), null)

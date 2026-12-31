@@ -4,10 +4,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import http from 'node:http'
 import { spawn } from 'node:child_process'
 import {
   CORE_VERSION, CORE_ASSETS, sha256Hex, platformKey, looksLikePlatformBinary,
-  probeFile, extractZipEntry, ensureCoreBinary, pidAlive, terminatePid,
+  probeFile, extractZipEntry, ensureCoreBinary, pidAlive, terminatePid, waitForCore,
 } from '../lib/core.mjs'
 
 function tempDir(t) {
@@ -51,6 +52,7 @@ test('CORE_ASSETS pins a 64-hex SHA256 for every supported platform at CORE_VERS
   assert.deepEqual(Object.keys(CORE_ASSETS).sort(), ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64'])
   for (const [key, spec] of Object.entries(CORE_ASSETS)) {
     assert.match(spec.sha256, /^[0-9a-f]{64}$/, key)
+    assert.match(spec.binarySha256, /^[0-9a-f]{64}$/, key)
     assert.ok(spec.file.includes(CORE_VERSION), key)
     assert.ok(spec.file.startsWith('mihomo-'), key)
     assert.ok(spec.kind === 'gz' || spec.kind === 'zip', key)
@@ -108,7 +110,14 @@ test('ensureCoreBinary uses an explicit corePath and rejects missing or wrong-fo
   const dir = tempDir(t)
   const elf = path.join(dir, 'my-mihomo')
   fs.writeFileSync(elf, ELF)
-  assert.equal(await ensureCoreBinary({ packageDir: dir, dataDir: dir, settings: { corePath: elf }, platform: 'linux', arch: 'x64' }), path.resolve(elf))
+  const trusted = { packageDir: dir, dataDir: dir, settings: { corePath: elf, coreSha256: sha256Hex(ELF) }, platform: 'linux', arch: 'x64' }
+  assert.equal(await ensureCoreBinary(trusted), path.resolve(elf))
+  await assert.rejects(ensureCoreBinary({ ...trusted, settings: { corePath: elf } }), /SHA256/)
+  const modified = Buffer.from(ELF)
+  modified[128] = 1
+  fs.writeFileSync(elf, modified)
+  fs.utimesSync(elf, new Date(1000), new Date(1000))
+  await assert.rejects(ensureCoreBinary(trusted), /SHA256/)
 
   await assert.rejects(
     () => ensureCoreBinary({ packageDir: dir, dataDir: dir, settings: { corePath: path.join(dir, 'nope') }, platform: 'linux', arch: 'x64' }),
@@ -122,24 +131,23 @@ test('ensureCoreBinary uses an explicit corePath and rejects missing or wrong-fo
   )
 })
 
-test('ensureCoreBinary prefers a bundled bin/mihomo, then a cached verified download', async (t) => {
+test('header-only matches cannot authorize bundled or cached executables', async (t) => {
   const pkg = tempDir(t)
   const data = tempDir(t)
   fs.mkdirSync(path.join(pkg, 'bin'), { recursive: true })
   const bundled = path.join(pkg, 'bin', 'mihomo')
   fs.writeFileSync(bundled, ELF)
-  assert.equal(await ensureCoreBinary({ packageDir: pkg, dataDir: data, settings: {}, platform: 'linux', arch: 'x64' }), bundled)
+  await assert.rejects(ensureCoreBinary({ packageDir: pkg, dataDir: data, platform: 'linux', arch: 'x64' }), /SHA256/)
 
   const pkg2 = tempDir(t)
   const cache = path.join(data, 'core', 'linux-x64')
   fs.mkdirSync(cache, { recursive: true })
   fs.writeFileSync(path.join(cache, 'mihomo'), ELF)
   let fetched = false
-  const resolved = await ensureCoreBinary({
+  await assert.rejects(ensureCoreBinary({
     packageDir: pkg2, dataDir: data, settings: {}, platform: 'linux', arch: 'x64',
     fetchImpl: async () => { fetched = true; throw new Error('must not be called') },
-  })
-  assert.equal(resolved, path.join(cache, 'mihomo'))
+  }), /SHA256/)
   assert.equal(fetched, false)
 })
 
@@ -168,6 +176,21 @@ test('ensureCoreBinary downloads from the official release and rejects a bad SHA
   )
   assert.match(seenUrl, /^https:\/\/github\.com\/MetaCubeX\/mihomo\/releases\/download\/v1\.19\.33\/mihomo-linux-amd64-compatible-v1\.19\.33\.gz$/)
   assert.equal(fs.existsSync(path.join(data, 'core', 'linux-x64', 'mihomo')), false)
+})
+
+test('the version endpoint alone cannot mark the core ready before the first group loads', async context => {
+  let queries = 0
+  const controller = http.createServer((request, response) => {
+    if (request.url === '/version') return response.end('{"version":"fixture"}')
+    if (request.url === '/proxies/PROXY' && ++queries >= 2) return response.end('{"all":["DIRECT"]}')
+    response.writeHead(404)
+    response.end('{}')
+  })
+  await new Promise(resolve => controller.listen(0, '127.0.0.1', resolve))
+  context.after(() => controller.close())
+  const port = controller.address().port
+  assert.equal(await waitForCore({controllerPort:port, mixedPort:port, groupName:'PROXY', timeoutMs:2000}), 'fixture')
+  assert.ok(queries >= 2)
 })
 
 test('pidAlive and terminatePid end a real child process', async () => {

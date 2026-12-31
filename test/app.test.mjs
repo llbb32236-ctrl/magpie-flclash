@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { ProxyCenterHost } from '../lib/app.mjs'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-app-'))
@@ -218,4 +220,97 @@ test('batch testing checks each real node exactly once and skips group targets a
   host.testNode = async name => { calls.push(name); return { delay: 50 } }
   await host.testAllNodes()
   assert.deepEqual(calls.sort(), ['机场 01', '机场 02'])
+})
+
+test('page settings can never change the executable, network targets or listening ports', async context => {
+  const { host } = await setup(context)
+  const before = host.settings()
+  for (const input of [{ corePath: 'ignored' }, { coreSha256: 'a'.repeat(64) }, { controllerPort: 3011 }, { mixedPort: 3211 }, { delayTestUrl: 'https://example.org' }, { mode: 'invalid' }]) {
+    const reply = await host.handleRpc({ action: 'settings.update', args: input })
+    assert.equal(reply.ok, false)
+    assert.deepEqual(host.settings(), before)
+  }
+  const result = await host.handleRpc({ action: 'settings.update', args: { mode: 'direct', takeOverMagpie: false } })
+  assert.equal(result.ok, true)
+  assert.equal(host.settings().mode, 'direct')
+})
+
+test('disk PID alone never authorizes terminating a different process', async context => {
+  const { host } = await setup(context)
+  const unrelated = spawn(process.execPath, ['-e', 'setTimeout(()=>{},20000)'], { windowsHide: true, stdio: 'ignore' })
+  context.after(() => unrelated.kill())
+  await once(unrelated, 'spawn')
+  fs.writeFileSync(host.coreInfoPath, JSON.stringify({ pid: unrelated.pid }))
+  await host.stopCore()
+  assert.doesNotThrow(() => process.kill(unrelated.pid, 0))
+})
+
+test('the dashboard omits logs and hides proxy credentials, including in provider routes', async context => {
+  const { host, configDir } = await setup(context)
+  const proxy = 'http://user:do-not-display@127.0.0.1:7800/private?q=do-not-display'
+  fs.writeFileSync(host.settingsPath, JSON.stringify({proxy}))
+  fs.writeFileSync(path.join(configDir, 'providers.json'), JSON.stringify({providers:[{id:'demo',proxy}]}))
+  fs.writeFileSync(path.join(host.runtimeDir, 'core.log'), 'https://example.org/secret-path?token=do-not-display Authorization: Bearer do-not-display\n')
+  const snapshot = await host.snapshot()
+  assert.doesNotMatch(JSON.stringify(snapshot), /do-not-display|secret-path/)
+  assert.equal(snapshot.status.magpieProxy, 'http://127.0.0.1:7800')
+  assert.equal(snapshot.status.logs, undefined)
+  const logs = await host.dispatch('logs', { count: 300 })
+  assert.doesNotMatch(logs.logs.join(''), /do-not-display|secret-path/)
+})
+
+test('a damaged plugin state is preserved rather than replaced with empty defaults', context => {
+  const configDir = tempDir(context)
+  const directory = path.join(configDir, 'proxy-center')
+  fs.mkdirSync(directory)
+  const original = path.join(directory, 'state.json')
+  fs.writeFileSync(original, '{incomplete')
+  assert.throws(() => new ProxyCenterHost({ configDir }), /state.json/)
+  assert.equal(fs.readFileSync(original, 'utf8'), '{incomplete')
+})
+
+test('stale takeover backups are applied at the next idle startup', async context => {
+  const { host, configDir } = await setup(context)
+  host.core.running = host.core.ready = true
+  host.core.mixedPort = 18090
+  await host.syncProxy()
+  host.reapplyProviders()
+  const next = new ProxyCenterHost({ configDir })
+  await next.init({ autoStart: false })
+  assert.equal(readJson(host.settingsPath).proxy, 'http://127.0.0.1:7890')
+  assert.equal(readJson(path.join(configDir,'providers.json')).providers[0].proxy, 'http://127.0.0.1:7000')
+  assert.equal(next.state.proxyBackup, null)
+})
+
+test('a rejected replacement preserves the prior profile and file permissions', async context => {
+  const { host } = await setup(context)
+  const { profile } = await host.addProfile({ content: SAMPLE_YAML })
+  const oldFile = host.profilePath(profile)
+  await assert.rejects(host.updateProfile({ id: profile.id, content: SAMPLE_YAML + 'rule-providers: {bad: {type: http, url: "http://localhost/example"}}' }))
+  assert.equal(fs.readFileSync(oldFile, 'utf8'), SAMPLE_YAML.trim())
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(oldFile).mode & 0o777, 0o600)
+    assert.equal(fs.statSync(host.profilesDir).mode & 0o777, 0o700)
+  }
+  assert.throws(() => host.profilePath({ id: '../invalid' }), /配置/)
+})
+
+test('stopping a pending start prevents it from resuming after its next await', async context => {
+  const { host } = await setup(context)
+  await host.addProfile({ content: SAMPLE_YAML })
+  let release
+  let entered
+  const waiting = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  host.readProfileText = async () => { entered(); await gate; return SAMPLE_YAML }
+  let continued = false
+  host.chooseFreePort = async () => { continued = true; throw new Error('unexpected continuation') }
+  const pending = host.ensureRunning()
+  await waiting
+  await host.stopCore()
+  release()
+  await pending.catch(() => {})
+  assert.equal(continued, false)
+  assert.equal(host.core.running, false)
+  assert.equal(host.core.starting, false)
 })

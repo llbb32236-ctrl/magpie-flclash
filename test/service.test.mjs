@@ -81,7 +81,7 @@ test('hostAllowed accepts loopback Host headers only', () => {
   assert.equal(hostAllowed('127.0.0.1:3488', 3488), true)
   assert.equal(hostAllowed('localhost:3488', 3488), true)
   assert.equal(hostAllowed('[::1]:3488', 3488), true)
-  assert.equal(hostAllowed('', 3488), true)
+  assert.equal(hostAllowed('', 3488), false)
   assert.equal(hostAllowed('evil.example:3488', 3488), false)
   assert.equal(hostAllowed('127.0.0.1:9999', 3488), false)
   assert.equal(hostAllowed('127.0.0.1.evil.example:3488', 3488), false)
@@ -110,11 +110,8 @@ test('HTTP service: serves UI + token-gated API on loopback only', async (t) => 
   const svc = createService({ port, getHost: () => host })
   t.after(() => svc.close())
   await withTimeout(svc.listening)
-  const token = svc.token
-  assert.match(token, /^[0-9a-f]{48}$/)
-
-  // ── static UI: token never sits in the HTML page ──
   const home = await request(port, { path: '/' })
+  const token = documentToken(home)
   assert.equal(home.status, 200)
   assert.match(home.headers['content-type'], /text\/html/)
   assert.match(home.text, /app\.js/)
@@ -122,13 +119,15 @@ test('HTTP service: serves UI + token-gated API on loopback only', async (t) => 
     assert.match(home.text, new RegExp(`<button\\b[^>]*type="button"[^>]*>${label}</button>`),
       `${label} must work without form submission in Magpie's allow-scripts sandbox`)
   }
-  assert.equal(home.text.includes(token), false)
+  assert.match(home.headers['content-security-policy'], /frame-ancestors 'self'/)
+  assert.match(home.headers['content-security-policy'], /wails:/)
+  assert.equal(home.headers['cache-control'], 'no-store')
+  assert.equal(home.headers['x-content-type-options'], 'nosniff')
   assert.equal(home.headers['access-control-allow-origin'], undefined)
 
   const boot = await request(port, { path: '/boot.js' })
-  assert.equal(boot.status, 200)
-  assert.equal(boot.json, null)
-  assert.ok(boot.text.includes(JSON.stringify(token)))
+  assert.equal(boot.status, 404)
+  assert.ok(!boot.text.includes(token))
   assert.equal(boot.headers['access-control-allow-origin'], undefined)
 
   const appJs = await request(port, { path: '/app.js' })
@@ -278,7 +277,67 @@ test('createService retries while the port is still held by a retiring host', as
 
   await new Promise((resolve) => blocker.close(resolve))
   await withTimeout(svc.listening, 4000)
-  const state = await request(port, { method: 'POST', path: '/api/state', headers: { 'X-PC-Token': svc.token }, body: {} })
+  const token = documentToken(await request(port, { path: '/' }))
+  const state = await request(port, { method: 'POST', path: '/api/state', headers: { 'X-PC-Token': token }, body: {} })
   assert.equal(state.status, 200)
   assert.equal(state.json.value.n, 1)
+})
+
+function documentToken(response) {
+  const match = /<meta name="pc-session" content="([a-f0-9]{48})">/.exec(response.text)
+  assert.ok(match, 'missing page session')
+  return match[1]
+}
+
+test('navigation issues independent, expiring sessions without a script or cross-origin bootstrap', async context => {
+  let now = Date.now()
+  const port = await freePort()
+  const service = createService({ port, now: () => now, getHost: () => ({ snapshot: async () => ({ ready: true }) }) })
+  context.after(() => service.close())
+  await service.listening
+  const first = documentToken(await request(port))
+  const next = documentToken(await request(port, { path: '/_magpie/plugin/entry/_magpie/service/', headers: { 'Sec-Fetch-Dest': 'iframe', 'Sec-Fetch-Mode': 'navigate' } }))
+  assert.notEqual(first, next)
+  for (const headers of [{ 'Sec-Fetch-Dest': 'script' }, { Origin: 'https://example.org' }, { 'Sec-Fetch-Mode': 'cors' }]) {
+    assert.equal((await request(port, { headers })).status, 403)
+  }
+  const read = token => request(port, { method: 'POST', path: '/api/state', headers: { Origin: 'null', 'X-PC-Token': token }, body: {} })
+  assert.equal((await read(first)).status, 200)
+  now += 24 * 3600 * 1000
+  assert.equal((await read(first)).status, 403)
+  assert.equal((await read(next)).status, 403)
+})
+
+test('optional management credentials grant access to a single document only', async context => {
+  const port = await freePort()
+  const accessKey = 'test-only-admin-key'
+  const service = createService({ port, accessKey, getHost: () => ({ snapshot: async () => ({ ready: true }) }) })
+  context.after(() => service.close())
+  await service.listening
+  const page = await request(port)
+  assert.equal(page.text.includes(accessKey), false)
+  const first = documentToken(page)
+  const other = documentToken(await request(port))
+  const read = (token, key) => request(port, { method: 'POST', path: '/api/state', headers: {
+    'X-PC-Token': token, Origin: 'null', ...(key ? { 'X-PC-Key': key } : {}),
+  }, body: {} })
+  assert.equal((await read(first)).status, 401)
+  assert.equal((await read(first, 'incorrect')).status, 401)
+  assert.equal((await read(first, accessKey)).status, 200)
+  assert.equal((await read(first)).status, 200)
+  assert.equal((await read(other)).status, 401)
+})
+
+test('malformed or oversized API requests never reach the host', async context => {
+  const port = await freePort()
+  let calls = 0
+  const service = createService({port, getHost: () => ({ handleRpc: () => { calls++; return {ok:true} } })})
+  context.after(() => service.close())
+  await service.listening
+  const token = documentToken(await request(port))
+  const options = {method:'POST',path:'/api/cmd',headers:{'X-PC-Token':token}}
+  assert.equal((await request(port,{...options,headers:{...options.headers,'Content-Type':'text/plain'},body:'{}'})).status, 415)
+  assert.equal((await request(port,{...options,body:'x'.repeat(2 * 1024 * 1024 + 1)})).status, 413)
+  assert.equal((await request(port,{...options,body:'{broken'})).status, 400)
+  assert.equal(calls,0)
 })

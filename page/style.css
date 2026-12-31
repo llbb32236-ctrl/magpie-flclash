@@ -74,6 +74,7 @@ h2 { font-size: 15px; }
 h3 { font-size: 14px; }
 small, .hint, .meta { font-size: 12.5px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
 .hidden, [hidden] { display: none !important; }
+#access-panel { max-width: min(380px, calc(100% - 32px)); margin: 14vh auto; }
 .grow { min-width: 0; flex: 1 1 0; }
 .icon {
   width: 18px; height: 18px; flex: none; vertical-align: middle;

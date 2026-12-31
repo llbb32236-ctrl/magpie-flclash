@@ -12,17 +12,42 @@
 - 许可：GPL-3.0
 - 用法：插件**不内置**核心二进制。首次启动时从官方 GitHub Release 下载对应平台的归档
   （`mihomo-<os>-<arch>[-compatible]-v1.19.33.gz/.zip`），按 `lib/core.mjs` 中固定的
-  SHA256 校验通过后才解压、赋权并运行；缓存位置为 `<配置目录>/proxy-center/core/<平台>-<架构>/`。
-  也可以用插件选项 `corePath` 指定你自己已有的 mihomo 可执行文件，或把二进制放到
-  `<插件目录>/bin/mihomo`（Windows 为 `bin/mihomo.exe`）。
+  SHA256 校验归档及解压后的可执行文件。新缓存位于 `<配置目录>/proxy-center/core/<平台>-<架构>/<版本>/`。
+  旧缓存仍可通过固定的可执行文件摘要核验。非默认构建由管理员指定 `corePath` 和 `coreSha256`。
 - 源码：https://github.com/MetaCubeX/mihomo/tree/v1.19.33
 
 ## js-yaml
 
 - 项目：nodeca/js-yaml — https://github.com/nodeca/js-yaml
 - 许可：MIT
-- 用法：解析导入的 Clash / mihomo YAML 配置，打包为 `lib/js-yaml.mjs`（单文件 ESM 构建，
-  文件取自 `mojinhai/magpie-flclash` 随包携带的同一份 MIT 构建，未修改）。
+- 版本：4.3.3，取自 npm 官方包 `js-yaml@4.3.3` 的 `dist/js-yaml.mjs`，未修改。
+- 用法：解析导入的 Clash / mihomo YAML 配置，随包文件为 `lib/js-yaml.mjs`。
+- 单文件 SHA-256：`1b05350b86cc631f5f6329311ea5b1222b0da672dbc769076762782e01e91952`
+- npm 完整性：`sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==`
+
+```text
+(The MIT License)
+
+Copyright (C) 2011-2015 by Vitaly Puzrin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
 
 ## 地理数据库（GeoSite.dat / geoip.metadb）
 
