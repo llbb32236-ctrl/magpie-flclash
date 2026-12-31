@@ -314,3 +314,20 @@ test('stopping a pending start prevents it from resuming after its next await', 
   assert.equal(host.core.running, false)
   assert.equal(host.core.starting, false)
 })
+
+test('a cold automatic start reports progress while preparing files and honors cancellation', async context => {
+  const { host, configDir } = await setup(context)
+  await host.addProfile({ content: SAMPLE_YAML })
+  const next = new ProxyCenterHost({ configDir })
+  let release
+  next.copyGeoData = () => new Promise(resolve => { release = resolve })
+  let launches = 0
+  next.ensureRunning = async () => { launches++ }
+  const starting = next.init({ autoStart: true })
+  assert.equal((await next.status()).starting, true)
+  await next.stopCore()
+  release()
+  await starting
+  assert.equal(launches, 0)
+  assert.equal((await next.status()).starting, false)
+})

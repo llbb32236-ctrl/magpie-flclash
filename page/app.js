@@ -31,6 +31,8 @@
     powerBusy: false,
     savingAppearance: false,
     refreshAgain: false,
+    refreshTimer: 0,
+    startupChecks: 0,
     logs: null,
     logsAt: 0,
     dismissedError: null,
@@ -305,6 +307,18 @@
   }
 
   // ── state refresh ───────────────────────────────────────────────────────
+  function scheduleRefresh() {
+    clearTimeout(ui.refreshTimer)
+    if (ui.locked || document.visibilityState === 'hidden') return
+    const starting = ui.snap?.status?.starting && !ui.snap.status.running
+    if (!starting) ui.startupChecks = 0
+    const interval = starting && ui.startupChecks < 4 ? 100 * 2 ** ui.startupChecks++ : 2000
+    ui.refreshTimer = setTimeout(() => {
+      if ((ui.busy > 0 && !ui.powerBusy) || ui.testAll) scheduleRefresh()
+      else refresh()
+    }, interval)
+  }
+
   async function refresh(accessKey = '') {
     if (ui.locked && !accessKey) return
     if (ui.refreshing) {
@@ -350,6 +364,7 @@
     } finally {
       ui.refreshing = false
       if (ui.refreshAgain) { ui.refreshAgain = false; refresh() }
+      else scheduleRefresh()
     }
   }
 
@@ -1116,13 +1131,9 @@
     content.scrollTop = content.scrollHeight
   })
 
-  setInterval(() => {
-    if (document.visibilityState === 'hidden') return
-    if ((ui.busy > 0 && !ui.powerBusy) || ui.testAll) return
-    refresh()
-  }, 2000)
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') refresh()
+    else clearTimeout(ui.refreshTimer)
   })
 
   refresh()
